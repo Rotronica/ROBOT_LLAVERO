@@ -1,11 +1,22 @@
+#include "splash_ui.h"
 #include "app_fsm.h"
 #include "eyes_ui.h"
 #include "menu_ui.h"
 #include "option_3d.h"
 #include "robot_life.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 
-// static const char *TAG = "APP_FSM";
+/* ============================================================
+ * CONFIGURACIÓN DE TIEMPOS (MODO TAMAGOTCHI Y SPLASH)
+ * ============================================================ */
+// Tiempo que se muestra el logo de inicio (en milisegundos)
+#define SPLASH_DURATION_MS 2500 // 2 segundos (ajusta a tu gusto)
+
+// ... (el resto de tus macros: TIME_TO_SAD_MS, etc.)
+
+static const char *TAG = "APP_FSM";
 
 static app_state_t state = APP_STATE_EYES;
 static int menu_index = 0;
@@ -37,15 +48,26 @@ static void execute_menu_action(menu_item_t item)
 
 void app_fsm_init(void)
 {
+    // 1. Crear todas las pantallas
+    splash_ui_create();
     eyes_ui_create();
     menu_ui_create();
     option_3d_create();
     robot_life_init();
 
-    state = APP_STATE_EYES;
+    // 2. Mostrar el splash screen
+    state = APP_STATE_EYES; // Estado inicial real
     menu_index = 0;
+    splash_ui_show();
+
+    // 3. Esperar 2 segundos (con delay de FreeRTOS para no bloquear el sistema)
+    vTaskDelay(pdMS_TO_TICKS(SPLASH_DURATION_MS));
+
+    // 4. Pasar a los ojos
     eyes_ui_set_state(EYES_STATE_NEUTRAL);
     eyes_ui_show();
+
+    ESP_LOGI(TAG, "FSM iniciada. Modo Mascota activo.");
 }
 
 void app_fsm_on_short_press(void)
