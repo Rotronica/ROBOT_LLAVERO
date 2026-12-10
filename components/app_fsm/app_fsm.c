@@ -4,6 +4,8 @@
 #include "menu_ui.h"
 #include "option_3d.h"
 #include "robot_life.h"
+#include "robot_audio.h"
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -55,15 +57,18 @@ void app_fsm_init(void)
     option_3d_create();
     robot_life_init();
 
-    // 2. Mostrar el splash screen
+    // 2. Reproducir el sonido de arranque
+    robot_audio_play_effect(EFFECT_STARTUP);
+
+    // 3. Mostrar el splash screen
     state = APP_STATE_EYES; // Estado inicial real
     menu_index = 0;
     splash_ui_show();
 
-    // 3. Esperar 2 segundos (con delay de FreeRTOS para no bloquear el sistema)
+    // 4. Esperar 2 segundos (con delay de FreeRTOS para no bloquear el sistema)
     vTaskDelay(pdMS_TO_TICKS(SPLASH_DURATION_MS));
 
-    // 4. Pasar a los ojos
+    // 5. Pasar a los ojos
     eyes_ui_set_state(EYES_STATE_NEUTRAL);
     eyes_ui_show();
 
@@ -82,6 +87,8 @@ void app_fsm_on_short_press(void)
     {
         menu_index = (menu_index + 1) % MENU_ITEM_COUNT;
         menu_ui_highlight(menu_index);
+        // --- SONIDO DE NAVEGACIÓN ---
+        robot_audio_play_effect(EFFECT_CLICK);
         return;
     }
 }
@@ -96,12 +103,18 @@ void app_fsm_on_long_press(void)
         menu_ui_highlight(0);
         robot_life_pause();
         robot_life_wakeup();
+        // --- SONIDO AL ENTRAR AL MENÚ ---
+        robot_audio_play_effect(EFFECT_OK); // o EFFECT_CLICK
+        // --------------------------------
         return;
     }
 
     if (state == APP_STATE_MENU)
     {
         execute_menu_action((menu_item_t)menu_index);
+        // --- SONIDO AL ENTRAR AL MENÚ ---
+        robot_audio_play_effect(EFFECT_OK); // o EFFECT_CLICK
+        // --------------------------------
         return;
     }
 
@@ -111,6 +124,9 @@ void app_fsm_on_long_press(void)
         option_3d_set_active(false);
         eyes_ui_show();
         robot_life_resume();
+
+        // --- SONIDO AL VOLVER A LOS OJOS ---
+        robot_audio_play_effect(EFFECT_CLICK);
         return;
     }
 }

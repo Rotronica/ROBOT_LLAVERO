@@ -8,7 +8,8 @@
 
 #include "display.h"
 #include "app_fsm.h"
-#include "robot_sleep.h" // <-- Añadir
+#include "robot_sleep.h"
+#include "robot_audio.h"
 
 /**
  * @file main.c
@@ -110,6 +111,9 @@ void app_main(void)
     display_init();
     ESP_LOGI(TAG, "Display listo");
 
+    robot_audio_init();
+    // robot_audio_play_diablada(0);
+    // vTaskDelay(pdMS_TO_TICKS(5000)); // Esperar a que termine
     /* 2. Crear pantallas y mostrar la inicial (ojos) */
     app_fsm_init();
     ESP_LOGI(TAG, "FSM lista");

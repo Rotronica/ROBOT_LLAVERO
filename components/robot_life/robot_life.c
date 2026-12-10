@@ -1,7 +1,8 @@
 #include "robot_life.h"
 #include "eyes_ui.h"
 #include "robot_sleep.h"
-#include "app_fsm.h" // <-- AÑADIR ESTO
+#include "app_fsm.h"     // <-- AÑADIR ESTO
+#include "robot_audio.h" // Añadir al principio
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -52,6 +53,9 @@ static void tamagotchi_timer_cb(TimerHandle_t xTimer)
     {
         ESP_LOGI(TAG, "Mucho tiempo sin cariño. Durmiendo automáticamente...");
         eyes_ui_set_state(EYES_STATE_SLEEP);
+
+        robot_audio_play_effect(EFFECT_SLEEP); // Sonido de Zzz al dormirse solo
+
         is_asleep = true;
         if (sleep_delay_timer)
             xTimerStart(sleep_delay_timer, 0);
@@ -60,6 +64,9 @@ static void tamagotchi_timer_cb(TimerHandle_t xTimer)
     {
         ESP_LOGI(TAG, "Nadie me acaricia. Me pongo triste.");
         eyes_ui_set_state(EYES_STATE_SAD);
+
+        robot_audio_play_effect(EFFECT_CRY); // <-- SONIDO DE LLORIQUEAR
+
         xTimerChangePeriod(tamagotchi_timer, pdMS_TO_TICKS(TIME_TO_SLEEP_MS), 0);
         xTimerReset(tamagotchi_timer, 0);
     }
@@ -71,7 +78,10 @@ static void caress_timeout_cb(TimerHandle_t xTimer)
     if (!is_asleep && !is_paused)
     {
         if (eyes_ui_get_state() != EYES_STATE_SAD)
+        {
             eyes_ui_set_state(EYES_STATE_NEUTRAL);
+            robot_audio_play_effect(EFFECT_NEUTRAL); // <-- Sonido al volver a neutral
+        }
     }
 }
 
@@ -98,6 +108,8 @@ static void enter_sleep_sequence(void)
     // 3. Al despertar, forzar estado a ojos
     ESP_LOGI(TAG, "Despertando, forzando estado a OJOS");
     app_fsm_force_eyes_state(); // <-- Ahora sí está declarada
+    // --- SONIDO AL DESPERTAR ---
+    robot_audio_play_effect(EFFECT_WAKEUP);
 
     // 4. Desbloquear botón después de un breve delay
     vTaskDelay(pdMS_TO_TICKS(500));
@@ -146,14 +158,21 @@ bool robot_life_process_caress(void)
         xTimerStop(caress_timer, 0);
         if (sleep_delay_timer)
             xTimerStart(sleep_delay_timer, 0);
+
+        robot_audio_play_effect(EFFECT_SLEEP); // Sonido de Zzz al irse a dormir
         return true;
     }
 
     if (caress_count >= CARESS_LOVE_THRESHOLD)
+    {
         eyes_ui_set_state(EYES_STATE_LOVE);
+        robot_audio_play_effect(EFFECT_LOVE); // Sonido de amor
+    }
     else
+    {
         eyes_ui_set_state(EYES_STATE_HAPPY);
-
+        robot_audio_play_effect(EFFECT_HAPPY); // Sonido de felicidad
+    }
     reset_tamagotchi_timer();
     if (caress_timer)
         xTimerReset(caress_timer, 0);
