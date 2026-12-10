@@ -6,6 +6,9 @@
 #include "esp_lcd_panel_vendor.h"
 #include "esp_lvgl_port.h"
 #include "lvgl.h"
+#include "esp_log.h"
+
+static const char *TAG = "DISPLAY";
 
 /* ============================================================
  * Configuración de hardware
@@ -112,4 +115,22 @@ bool display_lock(void)
 void display_unlock(void)
 {
     lvgl_port_unlock();
+}
+
+void display_sleep(void)
+{
+    if (panel_handle != NULL)
+    {
+        ESP_LOGI(TAG, "Apagando pantalla OLED");
+        esp_lcd_panel_disp_on_off(panel_handle, false);
+    }
+}
+
+void display_wake(void)
+{
+    if (panel_handle != NULL)
+    {
+        ESP_LOGI(TAG, "Encendiendo pantalla OLED");
+        esp_lcd_panel_disp_on_off(panel_handle, true);
+    }
 }

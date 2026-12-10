@@ -8,6 +8,7 @@
 
 #include "display.h"
 #include "app_fsm.h"
+#include "robot_sleep.h" // <-- Añadir
 
 /**
  * @file main.c
@@ -23,14 +24,21 @@ static const char *TAG = "MAIN";
 
 /* ============================================================
  * Configuración del pulsador
- * - BUTTON_TOUCH: GPIO donde está la salida OUT del TTP223
+ * - BUTTON_TOUCH: GPIO donde está la salida OUT del TTP223 definido en robot_sleep
  *   (o el pin de un pulsador mecánico a GND).
  * - BUTTON_ACTIVE_LEVEL: 1 si el sensor entrega HIGH al tocar
  *   (TTP223 por defecto), 0 si es un pulsador a GND con pull-up.
  * ============================================================ */
-#define BUTTON_TOUCH GPIO_NUM_10
 #define BUTTON_ACTIVE_LEVEL 0
+// --- VARIABLE GLOBAL DE BLOQUEO ---
+static bool is_waking_up = false;
 
+// Función para que otros módulos bloqueen/desbloqueen el botón
+void main_set_waking_up(bool waking_up)
+{
+    is_waking_up = waking_up;
+    ESP_LOGI(TAG, "Waking up = %s", waking_up ? "TRUE" : "FALSE");
+}
 /* ============================================================
  * Callbacks del pulsador
  * Se ejecutan en la tarea interna del componente iot_button.
@@ -39,13 +47,23 @@ static const char *TAG = "MAIN";
  * ============================================================ */
 static void on_short_press(void *arg, void *usr_data)
 {
-    ESP_LOGI(TAG, "Pulsacion CORTA");
+    if (is_waking_up)
+    {
+        ESP_LOGW(TAG, "Pulsacion CORTA IGNORADA (despertando)");
+        return;
+    }
+    ESP_LOGI(TAG, "Pulsacion CORTA -> FSM");
     app_fsm_on_short_press();
 }
 
 static void on_long_press(void *arg, void *usr_data)
 {
-    ESP_LOGI(TAG, "Pulsacion LARGA");
+    if (is_waking_up)
+    {
+        ESP_LOGW(TAG, "Pulsacion LARGA IGNORADA (despertando)");
+        return;
+    }
+    ESP_LOGI(TAG, "Pulsacion LARGA -> FSM");
     app_fsm_on_long_press();
 }
 

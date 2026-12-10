@@ -25,3 +25,16 @@ bool display_lock(void);
 
 /** Libera el mutex de LVGL. */
 void display_unlock(void);
+
+/**
+ * @brief Apaga la pantalla OLED para ahorrar energía (comando al SSD1306).
+ * La pantalla deja de mostrar imagen pero el panel sigue alimentado.
+ * Usar antes de entrar en Light Sleep.
+ */
+void display_sleep(void);
+
+/**
+ * @brief Enciende la pantalla OLED tras un display_sleep().
+ * Usar justo después de despertar del Light Sleep.
+ */
+void display_wake(void);
