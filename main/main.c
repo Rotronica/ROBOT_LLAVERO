@@ -30,7 +30,9 @@ static const char *TAG = "MAIN";
  * - BUTTON_ACTIVE_LEVEL: 1 si el sensor entrega HIGH al tocar
  *   (TTP223 por defecto), 0 si es un pulsador a GND con pull-up.
  * ============================================================ */
-#define BUTTON_ACTIVE_LEVEL 0
+// #define BUTTON_ACTIVE_LEVEL 0
+#define BUTTON_ACTIVE_LEVEL 1 // <-- 1 significa que se activa con HIGH
+
 // --- VARIABLE GLOBAL DE BLOQUEO ---
 static bool is_waking_up = false;
 
@@ -81,7 +83,7 @@ static button_handle_t create_button(void)
     button_gpio_config_t gpio_cfg = {
         .gpio_num = BUTTON_TOUCH,
         .active_level = BUTTON_ACTIVE_LEVEL,
-        .disable_pull = false, /* pull-up interno si es mecánico */
+        .disable_pull = true, /* pull-up interno si es mecánico desactivado */
     };
 
     button_handle_t btn = NULL;
@@ -112,8 +114,8 @@ void app_main(void)
     ESP_LOGI(TAG, "Display listo");
 
     robot_audio_init();
-    // robot_audio_play_diablada(0);
-    // vTaskDelay(pdMS_TO_TICKS(5000)); // Esperar a que termine
+    robot_audio_play_diablada(0);
+    vTaskDelay(pdMS_TO_TICKS(50000)); // Esperar a que termine
     /* 2. Crear pantallas y mostrar la inicial (ojos) */
     app_fsm_init();
     ESP_LOGI(TAG, "FSM lista");
