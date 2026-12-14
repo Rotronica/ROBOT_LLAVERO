@@ -17,7 +17,9 @@ typedef enum
     EFFECT_OK,      // Confirmación
     EFFECT_CRY,     // Lloriqueo (triste)
     EFFECT_SLEEP,   // Ronquido / Zzz
-    EFFECT_HAPPY,   // Caricia feliz
+    EFFECT_HAPPY_1, // <-- Nueva caricia 1 (suave)
+    EFFECT_HAPPY_2, // <-- Nueva caricia 2 (más alegre)
+    EFFECT_HAPPY_3, // <-- Nueva caricia 3 (muy feliz)
     EFFECT_LOVE,    // Amor (muchas caricias)
     EFFECT_NEUTRAL, // Neutral (al volver a la normalidad)
     EFFECT_DIZZY,   // Mareado

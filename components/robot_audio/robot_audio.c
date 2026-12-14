@@ -77,33 +77,193 @@ static const sound_note_t click_notes[] = {
 static const sound_note_t ok_notes[] = {
     {1046, 100}, {1318, 150}};
 
-// Lloriqueo: tres notas descendentes, lentas (La -> Sol -> Fa)
+/* ============================================================
+ * EFECTOS DE VOZ ORGÁNICA PARA ROBOT (Buzzer Pasivo ESP32-C3)
+ * ============================================================ */
+
+// 1. LLORIQUEO / TRISTE (Sollozo descendente con temblor vocal - ~2.4s por ciclo)
 static const sound_note_t cry_notes[] = {
-    {880, 300}, {784, 300}, {698, 400}};
+    // Suspiro inicial antes de llorar
+    {620, 90},
+    {650, 90},
+    {610, 110},
+    {0, 120},
+    // Primer sollozo ("iuuu-u-u...") con vibrato triste
+    {784, 70},
+    {740, 70},
+    {698, 90},
+    {659, 120},
+    {640, 45},
+    {659, 45},
+    {640, 45},
+    {659, 45},
+    {622, 160},
+    {0, 180},
+    // Segundo sollozo más bajito y apagado ("mm-mm-mmm...")
+    {587, 80},
+    {554, 80},
+    {523, 120},
+    {505, 50},
+    {523, 50},
+    {494, 150},
+    {466, 220},
+    {0, 600} // Pausa de respiración antes de volver a sollozar
+};
 
-// Ronquido (Zzz): notas muy graves y largas, con silencio entre ellas
+// 2. RONQUIDO / DORMIDO (Inhalación suave + exhalación grave vibrante - ~2.8s)
 static const sound_note_t sleep_notes[] = {
-    {300, 500}, {0, 200}, {250, 500}};
+    // Inhalación nasal ascendente muy suave y grave
+    {180, 120},
+    {195, 120},
+    {210, 130},
+    {225, 140},
+    {240, 120},
+    {0, 220}, // Pausa reteniendo el aire
+    // Exhalación / Ronquido grave con vibrato ("prrrrr...")
+    {210, 50},
+    {190, 50},
+    {205, 50},
+    {185, 50},
+    {195, 50},
+    {175, 50},
+    {180, 60},
+    {165, 60},
+    {160, 120},
+    {0, 1100} // Silencio largo de sueño profundo
+};
 
-// Feliz: tres notas rápidas pero en la escala pentatónica (Do-Mi-Sol)
-static const sound_note_t happy_notes[] = {
-    {1046, 80}, {1318, 80}, {1568, 120}};
+// 3. FELIZ (Risita aguda saltarina tipo Wall-E - ~1.4s por ciclo)
+// CARICIA A: Pregunta tierna + saltito juguetón
+static const sound_note_t happy_1_notes[] = {
+    // "¿Mh?" suave y grave
+    {480, 35},
+    {530, 40},
+    {590, 55},
+    {0, 80},
+    // "¡Wii-uu!" juguetón que sube y baja rápido
+    {780, 25},
+    {890, 25},
+    {1020, 35},
+    {920, 30},
+    {810, 45},
+    // Pequeño suspiro contento
+    {680, 45},
+    {630, 70},
+    {0, 500}};
 
-// Amor: arpegio romántico (Do-Mi-Sol-Do) con duraciones más largas
+// CARICIA B: Ronroneo cálido + gemido tierno relajado
+static const sound_note_t happy_2_notes[] = {
+    // Ronroneo suave ("prrrrrr...")
+    {310, 30},
+    {360, 30},
+    {320, 30},
+    {370, 30},
+    {330, 30},
+    {380, 30},
+    {0, 45},
+    // Gemido dulce que sube y se apaga ("aaaw-mh")
+    {640, 45},
+    {710, 50},
+    {770, 65},
+    {730, 45},
+    {670, 55},
+    {610, 80},
+    {0, 520}};
+
+// CARICIA C: Parloteo irregular de cosquillas
+static const sound_note_t happy_3_notes[] = {
+    // "¡Ji-ji!" rápido
+    {860, 30},
+    {980, 35},
+    {0, 40},
+    {910, 28},
+    {1060, 40},
+    {0, 90},
+    // "¡Pío-píu!" descendiendo con ternura
+    {1120, 30},
+    {1010, 30},
+    {900, 35},
+    {960, 35},
+    {840, 65},
+    {0, 480}};
+
+// 4. AMOR / CARIÑO (Arrullo cálido con vibrato dulce - ~2.2s)
+// ÉXTASIS / CORAZÓN (Exceso de caricias - ronroneo + suspiro derretido ~2.3s)
 static const sound_note_t love_notes[] = {
-    {523, 200}, {659, 200}, {784, 200}, {1046, 400}};
+    // Ronroneo suave de placer ("prrrrrr...")
+    {260, 30},
+    {310, 30},
+    {270, 30},
+    {320, 30},
+    {280, 30},
+    {330, 30},
+    {290, 30},
+    {340, 30},
+    {310, 30},
+    {360, 30},
+    {0, 50},
+    // Suspiro de amor que sube y se derrite ("¡Aaaaawwww-mh!")
+    {580, 45},
+    {650, 45},
+    {730, 50},
+    {820, 60},
+    {920, 80},
+    // Temblor cálido en la cima (corazón latiendo)
+    {900, 40},
+    {945, 40},
+    {900, 40},
+    {955, 40},
+    {910, 40},
+    {960, 55},
+    // Caída dulce y relajada ("...mmm")
+    {860, 65},
+    {780, 75},
+    {700, 95},
+    {640, 120},
+    {0, 550}};
 
-// Neutral: un suspiro suave (una sola nota que baja ligeramente)
+// 5. NEUTRAL / CURIOSO (Pequeño murmullo pensativo "¿mh?" - ~1.8s)
+// NEUTRAL / NORMAL (Pequeño "pío-mh" tierno y sutil en reposo ~2.2s)
 static const sound_note_t neutral_notes[] = {
-    {700, 150}, {600, 200}};
+    // Pequeño gorjeo suave ("¿píu?")
+    {540, 30},
+    {600, 30},
+    {670, 45},
+    {620, 40},
+    {0, 1950} // Silencio largo para acompañar sin cansar el oído
+};
 
-// Mareado: notas que suben y bajan pero más lentas (efecto de "onda")
+// 6. MAREADO (Espiral ascendente y descendente tambaleante - ~1.6s)
 static const sound_note_t dizzy_notes[] = {
-    {600, 150}, {800, 150}, {600, 150}, {800, 150}};
+    {500, 35}, {620, 35}, {760, 35}, {920, 40}, {780, 35}, {640, 35}, {540, 35}, {680, 35}, {840, 35}, {980, 40}, {820, 35}, {660, 35},
+    // Tambaleo final bajando ("uoooh...")
+    {600, 60},
+    {520, 60},
+    {560, 60},
+    {460, 80},
+    {490, 70},
+    {410, 120},
+    {0, 400}};
 
-// Despertar: tres notas ascendentes (Do-Mi-Sol) pero más lentas
+// 7. DESPERTAR (Bostezo ascendente + estiramiento + "¡Listo!" - ~1.9s)
 static const sound_note_t wakeup_notes[] = {
-    {523, 150}, {659, 150}, {784, 200}};
+    // Bostezo que sube poco a poco ("uaaaahhh...")
+    {330, 70},
+    {370, 70},
+    {415, 70},
+    {466, 80},
+    {523, 90},
+    {587, 110},
+    // Baja al terminar de bostezar ("...hhmm")
+    {554, 70},
+    {494, 80},
+    {440, 100},
+    {0, 140},
+    // Dos pitidos cortos de activación ("¡bip-bip!")
+    {880, 55},
+    {0, 35},
+    {1175, 95},
+    {0, 300}};
 /* ============================================================
  * IMPLEMENTACIÓN
  * ============================================================ */
@@ -138,8 +298,14 @@ void robot_audio_play_effect(audio_effect_t effect)
     case EFFECT_SLEEP:
         sound_engine_play(sleep_notes, sizeof(sleep_notes) / sizeof(sound_note_t));
         break;
-    case EFFECT_HAPPY:
-        sound_engine_play(happy_notes, sizeof(happy_notes) / sizeof(sound_note_t));
+    case EFFECT_HAPPY_1:
+        sound_engine_play(happy_1_notes, sizeof(happy_1_notes) / sizeof(sound_note_t));
+        break;
+    case EFFECT_HAPPY_2:
+        sound_engine_play(happy_2_notes, sizeof(happy_2_notes) / sizeof(sound_note_t));
+        break;
+    case EFFECT_HAPPY_3:
+        sound_engine_play(happy_3_notes, sizeof(happy_3_notes) / sizeof(sound_note_t));
         break;
     case EFFECT_LOVE: // <-- NUEVO
         sound_engine_play(love_notes, sizeof(love_notes) / sizeof(sound_note_t));
