@@ -168,6 +168,9 @@ void robot_audio_play_diablada(int index)
         sound_engine_play(diablada_partitura, sizeof(diablada_partitura) / sizeof(sound_note_t));
         break;
     // Aquí irán las futuras canciones (case 1, case 2, etc.)
+    case 1:
+        sound_engine_play(viva_san_jose_partitura, sizeof(viva_san_jose_partitura) / sizeof(sound_note_t));
+        break;
     default:
         ESP_LOGW(TAG, "Canción %d no implementada", index);
         break;
