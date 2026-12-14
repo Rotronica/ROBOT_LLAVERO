@@ -2,7 +2,7 @@
 #include "app_fsm.h"
 #include "eyes_ui.h"
 #include "menu_ui.h"
-#include "option_3d.h"
+#include "option_music_ui.h"
 #include "robot_life.h"
 #include "robot_audio.h"
 
@@ -10,65 +10,68 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 
-/* ============================================================
- * CONFIGURACIÓN DE TIEMPOS (MODO TAMAGOTCHI Y SPLASH)
- * ============================================================ */
-// Tiempo que se muestra el logo de inicio (en milisegundos)
-#define SPLASH_DURATION_MS 2500 // 2 segundos (ajusta a tu gusto)
-
-// ... (el resto de tus macros: TIME_TO_SAD_MS, etc.)
+#define SPLASH_DURATION_MS 2500
 
 static const char *TAG = "APP_FSM";
 
-static app_state_t state = APP_STATE_EYES;
+static app_state_t state = APP_STATE_IGNACIO;
 static int menu_index = 0;
+static int current_song = 0;
 
 static void execute_menu_action(menu_item_t item)
 {
     switch (item)
     {
-    case MENU_ITEM_EYES:
-        state = APP_STATE_EYES;
-        option_3d_set_active(false);
+    case MENU_ITEM_IGNACIO:
+        state = APP_STATE_IGNACIO;
         eyes_ui_show();
         robot_life_resume();
+        robot_audio_play_effect(EFFECT_OK); // Aquí sí suena el OK
         break;
 
-    case MENU_ITEM_ANIM3D:
-        state = APP_STATE_3D;
-        option_3d_set_active(true);
-        option_3d_show();
+    case MENU_ITEM_MUSIC:
+        state = APP_STATE_MUSIC;
+        current_song = 0;
+
+        // 1. Detener cualquier sonido previo
+        robot_audio_stop();
+
+        // 2. Configurar interfaz
+        option_music_ui_set_title("DIABLADA DE ORURO");
+        option_music_ui_set_playing(true);
+        option_music_ui_show();
         robot_life_pause();
+
+        // 3. ¡AQUÍ ARRANCA LA MÚSICA! (Descomentado)
+        robot_audio_play_diablada(0);
+
+        // NOTA: No ponemos EFFECT_OK aquí para no cortar la canción
         break;
 
-    case MENU_ITEM_BRIGHTNESS:
+    case MENU_ITEM_GAMES:
+    case MENU_ITEM_FOCUS:
     case MENU_ITEM_INFO:
     default:
+        robot_audio_play_effect(EFFECT_OK);
         break;
     }
 }
 
 void app_fsm_init(void)
 {
-    // 1. Crear todas las pantallas
     splash_ui_create();
     eyes_ui_create();
     menu_ui_create();
-    option_3d_create();
+    option_music_ui_create();
     robot_life_init();
 
-    // 2. Reproducir el sonido de arranque
     robot_audio_play_effect(EFFECT_STARTUP);
-
-    // 3. Mostrar el splash screen
-    state = APP_STATE_EYES; // Estado inicial real
+    state = APP_STATE_IGNACIO;
     menu_index = 0;
     splash_ui_show();
 
-    // 4. Esperar 2 segundos (con delay de FreeRTOS para no bloquear el sistema)
     vTaskDelay(pdMS_TO_TICKS(SPLASH_DURATION_MS));
 
-    // 5. Pasar a los ojos
     eyes_ui_set_state(EYES_STATE_NEUTRAL);
     eyes_ui_show();
 
@@ -77,7 +80,7 @@ void app_fsm_init(void)
 
 void app_fsm_on_short_press(void)
 {
-    if (state == APP_STATE_EYES)
+    if (state == APP_STATE_IGNACIO)
     {
         robot_life_process_caress();
         return;
@@ -87,15 +90,34 @@ void app_fsm_on_short_press(void)
     {
         menu_index = (menu_index + 1) % MENU_ITEM_COUNT;
         menu_ui_highlight(menu_index);
-        // --- SONIDO DE NAVEGACIÓN ---
         robot_audio_play_effect(EFFECT_CLICK);
+        return;
+    }
+
+    if (state == APP_STATE_MUSIC)
+    {
+        // Cambiar de canción
+        current_song = (current_song + 1) % 2;
+        if (current_song == 0)
+        {
+            option_music_ui_set_title("DIABLADA DE ORURO");
+            robot_audio_play_diablada(0);
+        }
+        else
+        {
+            option_music_ui_set_title("VIVA SAN JOSE");
+            robot_audio_play_diablada(1);
+        }
+        option_music_ui_set_playing(true);
+
+        // NO ponemos EFFECT_OK aquí para que no corte la nueva canción
         return;
     }
 }
 
 void app_fsm_on_long_press(void)
 {
-    if (state == APP_STATE_EYES)
+    if (state == APP_STATE_IGNACIO)
     {
         state = APP_STATE_MENU;
         menu_index = 0;
@@ -103,37 +125,33 @@ void app_fsm_on_long_press(void)
         menu_ui_highlight(0);
         robot_life_pause();
         robot_life_wakeup();
-        // --- SONIDO AL ENTRAR AL MENÚ ---
-        robot_audio_play_effect(EFFECT_OK); // o EFFECT_CLICK
-        // --------------------------------
+        robot_audio_play_effect(EFFECT_OK);
         return;
     }
 
     if (state == APP_STATE_MENU)
     {
+        // Ejecutamos la acción.
+        // El sonido OK ahora se maneja DENTRO de execute_menu_action
         execute_menu_action((menu_item_t)menu_index);
-        // --- SONIDO AL ENTRAR AL MENÚ ---
-        robot_audio_play_effect(EFFECT_OK); // o EFFECT_CLICK
-        // --------------------------------
         return;
     }
 
-    if (state == APP_STATE_3D)
+    if (state == APP_STATE_MUSIC)
     {
-        state = APP_STATE_EYES;
-        option_3d_set_active(false);
+        state = APP_STATE_IGNACIO;
+        robot_audio_stop(); // Detener la canción
         eyes_ui_show();
         robot_life_resume();
-
-        // --- SONIDO AL VOLVER A LOS OJOS ---
         robot_audio_play_effect(EFFECT_CLICK);
         return;
     }
 }
+
 void app_fsm_force_eyes_state(void)
 {
     ESP_LOGI("APP_FSM", "Forzando estado a OJOS");
-    state = APP_STATE_EYES;
+    state = APP_STATE_IGNACIO;
     eyes_ui_show();
     eyes_ui_set_state(EYES_STATE_NEUTRAL);
     robot_life_resume();

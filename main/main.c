@@ -114,8 +114,8 @@ void app_main(void)
     ESP_LOGI(TAG, "Display listo");
 
     robot_audio_init();
-    robot_audio_play_diablada(1);
-    vTaskDelay(pdMS_TO_TICKS(50000)); // Esperar a que termine
+    // robot_audio_play_diablada(1);
+    // vTaskDelay(pdMS_TO_TICKS(50000)); // Esperar a que termine
     /* 2. Crear pantallas y mostrar la inicial (ojos) */
     app_fsm_init();
     ESP_LOGI(TAG, "FSM lista");

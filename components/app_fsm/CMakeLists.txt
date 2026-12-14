@@ -3,6 +3,6 @@ idf_component_register(SRCS "app_fsm.c"
                     REQUIRES    robot_life
                                 eyes_ui
                                 menu_ui
-                                option_3d
+                                option_music_ui
                                 splash_ui
                                 robot_audio)
