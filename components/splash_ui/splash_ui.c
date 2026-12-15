@@ -16,7 +16,8 @@ static void anim_opa_cb(void *var, int32_t v)
 
 void splash_ui_create(void)
 {
-    if (!display_lock()) return;
+    if (!display_lock())
+        return;
 
     scr_splash = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_splash, lv_color_black(), 0);
@@ -75,7 +76,9 @@ void splash_ui_create(void)
 
 void splash_ui_show(void)
 {
-    if (!display_lock()) return;
-    if (scr_splash) lv_screen_load(scr_splash);
+    if (!display_lock())
+        return;
+    if (scr_splash)
+        lv_screen_load(scr_splash);
     display_unlock();
 }

@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include "robot_life.h"
 #include "eyes_ui.h"
 #include "robot_sleep.h"
@@ -41,7 +42,7 @@ static const char *TAG = "ROBOT_LIFE";
  * - ignore_input: Bandera para ignorar toques al despertar.
  * - is_paused: Bandera para pausar la lógica (ej. al estar en menú).
  * ============================================================ */
-static int caress_count = 0;
+static uint8_t caress_count = 0;
 static bool is_asleep = false;
 static bool ignore_input = false;
 static bool is_paused = false;
@@ -287,6 +288,9 @@ void robot_life_pause(void)
     is_paused = true;
     xTimerStop(tamagotchi_timer, 0);
     xTimerStop(caress_timer, 0);
+    // NUEVO: reiniciar contador de caricias al pausar
+    caress_count = 0;
+    ESP_LOGI(TAG, "Lógica de vida pausada. Caricias reseteadas.");
 }
 
 /**
@@ -304,5 +308,8 @@ void robot_life_resume(void)
 void robot_life_wakeup(void)
 {
     eyes_ui_set_state(EYES_STATE_NEUTRAL);
+    // NUEVO: reiniciar contador de caricias al volver a los ojos
+    caress_count = 0;
     reset_tamagotchi_timer();
+    ESP_LOGI(TAG, "Lógica de vida despertada. Caricias reseteadas.");
 }

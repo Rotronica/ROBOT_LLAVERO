@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include "splash_ui.h"
 #include "app_fsm.h"
 #include "eyes_ui.h"
@@ -15,8 +16,8 @@
 static const char *TAG = "APP_FSM";
 
 static app_state_t state = APP_STATE_IGNACIO;
-static int menu_index = 0;
-static int current_song = 0;
+static uint8_t menu_index = 0;
+static uint8_t current_song = 0;
 
 static void execute_menu_action(menu_item_t item)
 {
