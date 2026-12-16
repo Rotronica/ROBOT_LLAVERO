@@ -21,6 +21,8 @@ typedef enum
     APP_STATE_IGNACIO = 0, /* Pantalla principal: los ojos del robot */
     APP_STATE_MENU,        /* Menú de opciones (navegable) */
     APP_STATE_MUSIC,       /* Reproductor de música de la Diablada */
+    APP_STATE_SETTINGS,    // <-- Nuevo estado
+
 } app_state_t;
 
 /* ============================================================

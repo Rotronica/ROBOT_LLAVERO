@@ -4,6 +4,7 @@
 #include "eyes_ui.h"
 #include "menu_ui.h"
 #include "option_music_ui.h"
+#include "option_settings_ui.h"
 #include "robot_life.h"
 #include "robot_audio.h"
 
@@ -48,7 +49,12 @@ static void execute_menu_action(menu_item_t item)
 
         // NOTA: No ponemos EFFECT_OK aquí para no cortar la canción
         break;
-
+    case MENU_ITEM_SETTINGS:
+        state = APP_STATE_SETTINGS;
+        settings_ui_show();
+        robot_life_pause();
+        robot_audio_play_effect(EFFECT_OK);
+        break;
     case MENU_ITEM_GAMES:
     case MENU_ITEM_FOCUS:
     case MENU_ITEM_INFO:
@@ -64,6 +70,7 @@ void app_fsm_init(void)
     eyes_ui_create();
     menu_ui_create();
     option_music_ui_create();
+    settings_ui_create();
     robot_life_init();
 
     robot_audio_play_effect(EFFECT_STARTUP);
@@ -114,6 +121,12 @@ void app_fsm_on_short_press(void)
         // NO ponemos EFFECT_OK aquí para que no corte la nueva canción
         return;
     }
+    if (state == APP_STATE_SETTINGS)
+    {
+        settings_ui_next();
+        robot_audio_play_effect(EFFECT_CLICK);
+        return;
+    }
 }
 
 void app_fsm_on_long_press(void)
@@ -145,6 +158,27 @@ void app_fsm_on_long_press(void)
         eyes_ui_show();
         robot_life_resume();
         robot_audio_play_effect(EFFECT_CLICK);
+        return;
+    }
+    /* --- NUEVO: Estado de Configuración --- */
+    if (state == APP_STATE_SETTINGS)
+    {
+        int sel = settings_ui_get_selected();
+
+        if (sel == SETTING_BACK)
+        {
+            /* Salir al menú */
+            state = APP_STATE_MENU;
+            menu_ui_show();
+            menu_ui_highlight(2); // Resaltar "Configuracion"
+            robot_audio_play_effect(EFFECT_CLICK);
+            ESP_LOGI(TAG, "Saliendo de Configuracion al menu");
+        }
+        else
+        {
+            /* Alternar el checkbox */
+            settings_ui_toggle();
+        }
         return;
     }
 }

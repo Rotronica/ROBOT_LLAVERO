@@ -7,7 +7,7 @@
  * @brief Pantalla de menú tipo carrusel con iconos y navegación.
  */
 
-#define MENU_ITEM_COUNT 5
+#define MENU_ITEM_COUNT 6
 
 typedef enum
 {
@@ -15,6 +15,7 @@ typedef enum
     MENU_ITEM_MUSIC,       /* Reproductor de música */
     MENU_ITEM_GAMES,       /* Juegos */
     MENU_ITEM_FOCUS,       /* Modo estudio / enfoque */
+    MENU_ITEM_SETTINGS,    // <-- Nueva opción
     MENU_ITEM_INFO,        /* Información del sistema */
 } menu_item_t;
 

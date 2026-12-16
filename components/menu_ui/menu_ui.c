@@ -20,14 +20,17 @@ static const char *items_text[MENU_ITEM_COUNT] = {
     "Musica",
     "Juegos",
     "Estudio",
-    "Info"};
+    "Configuracion",
+    "Info",
+};
 
 static const char *items_icon[MENU_ITEM_COUNT] = {
-    LV_SYMBOL_HOME,  // Ojos
-    LV_SYMBOL_AUDIO, // Música
-    LV_SYMBOL_PLAY,  // Juegos
-    LV_SYMBOL_EDIT,  // Estudio
-    LV_SYMBOL_LIST   // Info
+    LV_SYMBOL_HOME,     // Robot ignacio
+    LV_SYMBOL_AUDIO,    // Música
+    LV_SYMBOL_PLAY,     // Juegos
+    LV_SYMBOL_EDIT,     // Estudio
+    LV_SYMBOL_SETTINGS, // Configuración <-- NUEVO
+    LV_SYMBOL_LIST      // Info
 };
 
 /**
@@ -48,11 +51,14 @@ static void refresh_carousel(void)
         int x_pos = 64 + (offset * 38);
 
         // Si está muy lejos, lo ocultamos para no salir de pantalla
-                // Si está muy lejos, lo ocultamos para no salir de pantalla
-        if (offset < -1 || offset > 1) {
-            lv_obj_set_hidden(icon_objs[i], true);  // <-- Nueva API
+        // Si está muy lejos, lo ocultamos para no salir de pantalla
+        if (offset < -1 || offset > 1)
+        {
+            lv_obj_set_hidden(icon_objs[i], true); // <-- Nueva API
             continue;
-        } else {
+        }
+        else
+        {
             lv_obj_set_hidden(icon_objs[i], false); // <-- Nueva API
         }
 
