@@ -1,4 +1,6 @@
 #include "robot_settings_nvs.h"
+#include "robot_network.h"
+
 #include "option_settings_ui.h"
 #include "display.h"
 #include "robot_audio.h"
@@ -182,7 +184,7 @@ void settings_ui_create(void)
     }
 
     /* Sincronizar valores iniciales desde NVS */
-    values[SETTING_ENCOUNTER_MODE] = robot_settings_nvs_get(SETTINGS_KEY_BAND);
+    values[SETTING_ENCOUNTER_MODE] = robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER);
     values[SETTING_PET_MODE] = robot_settings_nvs_get(SETTINGS_KEY_PET);
     values[SETTING_POMODORO] = robot_settings_nvs_get(SETTINGS_KEY_POMODORO);
     values[SETTING_SOUND] = robot_settings_nvs_get(SETTINGS_KEY_SOUND);
@@ -227,7 +229,8 @@ void settings_ui_toggle(void)
     switch (selected_index)
     {
     case SETTING_ENCOUNTER_MODE:
-        robot_settings_nvs_set(SETTINGS_KEY_BAND, values[selected_index]);
+        robot_settings_nvs_set(SETTINGS_KEY_ENCOUNTER, values[selected_index]);
+        robot_network_set_enabled(values[selected_index]);
         break;
     case SETTING_PET_MODE:
         robot_settings_nvs_set(SETTINGS_KEY_PET, values[selected_index]);

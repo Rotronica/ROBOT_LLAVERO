@@ -309,6 +309,31 @@ static void start_love_anims(void)
     lv_anim_set_var(&beat, heart_r);
     lv_anim_start(&beat);
 }
+
+/* 8. CURIOUS (Curioso): Ojos mirando hacia arriba con movimiento suave */
+static void start_curious_anims(void)
+{
+    /* Ojos un poco más altos (miran hacia arriba) */
+    lv_obj_set_height(eye_l, EYE_H);
+    lv_obj_set_height(eye_r, EYE_H);
+
+    /* Animación de "escaneo": mueven la mirada de izquierda a derecha lentamente */
+    lv_anim_t scan;
+    lv_anim_init(&scan);
+    lv_anim_set_values(&scan, -8, 8);
+    lv_anim_set_duration(&scan, 1600);
+    lv_anim_set_playback_duration(&scan, 1600);
+    lv_anim_set_path_cb(&scan, lv_anim_path_ease_in_out);
+    lv_anim_set_repeat_count(&scan, LV_ANIM_REPEAT_INFINITE);
+
+    lv_anim_set_var(&scan, eye_l);
+    lv_anim_set_exec_cb(&scan, anim_x_left_cb);
+    lv_anim_start(&scan);
+
+    lv_anim_set_var(&scan, eye_r);
+    lv_anim_set_exec_cb(&scan, anim_x_right_cb);
+    lv_anim_start(&scan);
+}
 static void start_state_anims(eyes_state_t state)
 {
     reset_eyes_geometry();
@@ -334,6 +359,10 @@ static void start_state_anims(eyes_state_t state)
         break;
     case EYES_STATE_LOVE:
         start_love_anims();
+        break;
+    case EYES_STATE_CURIOUS:
+        start_curious_anims();
+
         break;
     default:
         break;

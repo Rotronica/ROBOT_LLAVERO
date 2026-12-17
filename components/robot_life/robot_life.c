@@ -4,6 +4,8 @@
 #include "robot_sleep.h"
 #include "app_fsm.h"     // Para app_fsm_force_eyes_state()
 #include "robot_audio.h" // Para reproducir efectos de sonido
+#include "robot_network.h"
+#include "robot_settings_nvs.h"
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -154,6 +156,41 @@ static void reset_tamagotchi_timer(void)
 }
 
 /* ============================================================
+ * CALLBACK DE PROXIMIDAD (Modo Encuentro)
+ * ============================================================ */
+static void on_proximity_change(proximity_phase_t phase)
+{
+    if (is_asleep || is_paused)
+        return;
+    if (!robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
+        return;
+
+    switch (phase)
+    {
+    case PROXIMITY_PHASE_SOLO:
+        eyes_ui_set_state(EYES_STATE_NEUTRAL);
+        break;
+    case PROXIMITY_PHASE_FAR:
+        eyes_ui_set_state(EYES_STATE_CURIOUS);
+        robot_audio_play_effect(EFFECT_HAPPY_1);
+        break;
+    case PROXIMITY_PHASE_MEDIUM:
+        eyes_ui_set_state(EYES_STATE_HAPPY);
+        robot_audio_play_effect(EFFECT_HAPPY_2);
+        break;
+    case PROXIMITY_PHASE_NEAR:
+        eyes_ui_set_state(EYES_STATE_DIZZY);
+        robot_audio_play_effect(EFFECT_DIZZY);
+        break;
+    case PROXIMITY_PHASE_FOUND:
+        eyes_ui_set_state(EYES_STATE_LOVE);
+        robot_audio_play_effect(EFFECT_LOVE);
+        robot_audio_play_diablada(0);
+        break;
+    }
+}
+
+/* ============================================================
  * SECUENCIA DE SUEÑO
  * ============================================================ */
 
@@ -219,6 +256,8 @@ void robot_life_init(void)
     is_paused = false;
 
     reset_tamagotchi_timer();
+    robot_network_set_proximity_cb(on_proximity_change);
+
     ESP_LOGI(TAG, "Lógica de vida iniciada.");
 }
 

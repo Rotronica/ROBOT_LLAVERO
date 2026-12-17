@@ -26,7 +26,8 @@ typedef enum
     EYES_STATE_LOVE,        // Ojos de corazón. Animación: latido.
     EYES_STATE_DIZZY,       // Ojos mareados. Animación: rotación.
     EYES_STATE_SLEEP,       // Ojos cerrados. Animación: respiración.
-    EYES_STATE_COUNT        // Centinela. No usar como estado real.
+    EYES_STATE_CURIOUS,
+    EYES_STATE_COUNT // Centinela. No usar como estado real.
 } eyes_state_t;
 
 /**

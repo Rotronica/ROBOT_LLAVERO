@@ -6,6 +6,7 @@
 #include "button_gpio.h"
 #include "iot_button.h"
 
+#include "robot_network.h"
 #include "robot_settings_nvs.h"
 #include "display.h"
 #include "app_fsm.h"
@@ -123,6 +124,14 @@ void app_main(void)
     app_fsm_init();
     ESP_LOGI(TAG, "FSM lista");
 
+    ESP_LOGI(TAG, "Preparando robot network...");
+    robot_network_init();
+    // Si el modo banda estaba activado en NVS, arrancarlo
+    if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
+    {
+        robot_network_set_enabled(true);
+        ESP_LOGI(TAG, "Robot network activado!!");
+    }
     /* 3. Pulsador. Si falla, seguimos mostrando los ojos sin control. */
     if (create_button() == NULL)
     {
