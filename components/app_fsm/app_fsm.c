@@ -169,8 +169,9 @@ void app_fsm_on_long_press(void)
         {
             /* Salir al menú */
             state = APP_STATE_MENU;
+            menu_index = 0;
             menu_ui_show();
-            menu_ui_highlight(2); // Resaltar "Configuracion"
+            menu_ui_highlight(0); // Resaltar "Configuracion"
             robot_audio_play_effect(EFFECT_CLICK);
             ESP_LOGI(TAG, "Saliendo de Configuracion al menu");
         }
