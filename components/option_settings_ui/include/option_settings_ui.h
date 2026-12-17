@@ -15,10 +15,10 @@
 
 typedef enum
 {
-    SETTING_BAND_MODE = 0, // Buscar otros robots
-    SETTING_PET_MODE,      // Modo mascota activo
-    SETTING_POMODORO,      // Modo pomodoro
-    SETTING_SOUND,         // Sonido activado
+    SETTING_ENCOUNTER_MODE = 0, // Buscar otros robots
+    SETTING_PET_MODE,           // Modo mascota activo
+    SETTING_POMODORO,           // Modo pomodoro
+    SETTING_SOUND,              // Sonido activado
     SETTING_BACK,
     SETTING_COUNT
 } setting_item_t;

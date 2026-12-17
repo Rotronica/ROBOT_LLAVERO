@@ -1,3 +1,4 @@
+#include "robot_settings_nvs.h"
 #include "option_settings_ui.h"
 #include "display.h"
 #include "robot_audio.h"
@@ -21,7 +22,7 @@ static bool values[SETTING_COUNT] = {false, true, false, true, false};
 
 /* Textos de las opciones */
 static const char *item_texts[SETTING_COUNT] = {
-    "Modo Banda",
+    "Modo Encuentro",
     "Mascota",
     "Pomodoro",
     "Sonido",
@@ -180,6 +181,12 @@ void settings_ui_create(void)
         }
     }
 
+    /* Sincronizar valores iniciales desde NVS */
+    values[SETTING_ENCOUNTER_MODE] = robot_settings_nvs_get(SETTINGS_KEY_BAND);
+    values[SETTING_PET_MODE] = robot_settings_nvs_get(SETTINGS_KEY_PET);
+    values[SETTING_POMODORO] = robot_settings_nvs_get(SETTINGS_KEY_POMODORO);
+    values[SETTING_SOUND] = robot_settings_nvs_get(SETTINGS_KEY_SOUND);
+
     refresh_ui();
 
     display_unlock();
@@ -215,6 +222,26 @@ void settings_ui_toggle(void)
         return;
 
     values[selected_index] = !values[selected_index];
+
+    /* Guardar en NVS según la opción */
+    switch (selected_index)
+    {
+    case SETTING_ENCOUNTER_MODE:
+        robot_settings_nvs_set(SETTINGS_KEY_BAND, values[selected_index]);
+        break;
+    case SETTING_PET_MODE:
+        robot_settings_nvs_set(SETTINGS_KEY_PET, values[selected_index]);
+        break;
+    case SETTING_POMODORO:
+        robot_settings_nvs_set(SETTINGS_KEY_POMODORO, values[selected_index]);
+        break;
+    case SETTING_SOUND:
+        robot_settings_nvs_set(SETTINGS_KEY_SOUND, values[selected_index]);
+        break;
+    default:
+        break;
+    }
+
     if (!display_lock())
         return;
     refresh_ui();

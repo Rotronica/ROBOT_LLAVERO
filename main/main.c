@@ -6,6 +6,7 @@
 #include "button_gpio.h"
 #include "iot_button.h"
 
+#include "robot_settings_nvs.h"
 #include "display.h"
 #include "app_fsm.h"
 #include "robot_sleep.h"
@@ -108,6 +109,8 @@ static button_handle_t create_button(void)
 void app_main(void)
 {
     ESP_LOGI(TAG, "Arrancando...");
+    /* Inicializar NVS antes de cualquier otra cosa */
+    robot_settings_nvs_init();
 
     /* 1. Hardware de pantalla (I2C + SSD1306 + LVGL) */
     display_init();
