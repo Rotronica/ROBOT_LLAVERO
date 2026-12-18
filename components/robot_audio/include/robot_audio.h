@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 /**
  * @file robot_audio.h
@@ -43,3 +44,5 @@ void robot_audio_set_enabled(bool enabled);
 
 /** Devuelve true si el audio está activado. */
 bool robot_audio_is_enabled(void);
+
+void robot_audio_play_band(int song_index, uint8_t role);

@@ -1,6 +1,7 @@
 #include "robot_audio.h"
 #include "sound_engine.h"
 #include "melody_diablada.h"
+#include "banda_carnaval.h"
 // #include "robot_settings.h" // Asumimos que ya tienes este módulo o lo crearás
 #include "esp_log.h"
 
@@ -339,6 +340,35 @@ void robot_audio_play_diablada(int index)
         break;
     default:
         ESP_LOGW(TAG, "Canción %d no implementada", index);
+        break;
+    }
+}
+
+// <-- PEGAR AQUÍ LA NUEVA FUNCIÓN -->
+void robot_audio_play_band(int song_index, uint8_t role)
+{
+    if (!audio_enabled)
+        return;
+
+    // Por ahora usamos el arreglo de banda_carnaval.h (song_index == 0).
+
+    uint8_t effective_role = role % 4; // Para los 4 robots (0, 1, 2, 3)
+
+    ESP_LOGI(TAG, "Banda Carnaval -> Cancion=%d | Rol=%d", song_index, effective_role);
+
+    switch (effective_role)
+    {
+    case 0:
+        sound_engine_play(banda_trompeta1, sizeof(banda_trompeta1) / sizeof(sound_note_t));
+        break;
+    case 1:
+        sound_engine_play(banda_baritono, sizeof(banda_baritono) / sizeof(sound_note_t));
+        break;
+    case 2:
+        sound_engine_play(banda_bombardino, sizeof(banda_bombardino) / sizeof(sound_note_t));
+        break;
+    case 3:
+        sound_engine_play(banda_percusion, sizeof(banda_percusion) / sizeof(sound_note_t));
         break;
     }
 }
