@@ -1,4 +1,5 @@
 #include "eyes_ui.h"
+#include "eyes_encounter_anims.h"
 #include "display.h"
 #include "esp_log.h"
 
@@ -26,11 +27,13 @@ static lv_obj_t *cheek_l = NULL;
 static lv_obj_t *cheek_r = NULL;
 static lv_obj_t *heart_l = NULL;
 static lv_obj_t *heart_r = NULL;
+static lv_obj_t *star_l = NULL;
+static lv_obj_t *star_r = NULL;
 
 static eyes_state_t current_state = EYES_STATE_NEUTRAL;
 
 /* ============================================================
- * Callbacks de animación
+ * Callbacks de animación base
  * ============================================================ */
 static void anim_height_cb(void *var, int32_t v)
 {
@@ -57,7 +60,6 @@ static void anim_y_cb(void *var, int32_t v)
     lv_obj_set_y((lv_obj_t *)var, EYE_OFFSET_Y + v);
 }
 
-/* Callback de latido para los corazones (escala en LVGL: 256 = 100%) */
 static void anim_scale_cb(void *var, int32_t v)
 {
     lv_obj_set_style_transform_scale((lv_obj_t *)var, v, 0);
@@ -76,12 +78,16 @@ static void reset_eyes_geometry(void)
     lv_anim_del(cheek_r, NULL);
     lv_anim_del(heart_l, NULL);
     lv_anim_del(heart_r, NULL);
+    lv_anim_del(star_l, NULL);
+    lv_anim_del(star_r, NULL);
 
-    /* Mostrar ojos blancos normales y ocultar corazones */
+    /* Mostrar ojos blancos normales y ocultar corazones y estrellas */
     lv_obj_set_hidden(eye_l, false);
     lv_obj_set_hidden(eye_r, false);
     lv_obj_set_hidden(heart_l, true);
     lv_obj_set_hidden(heart_r, true);
+    lv_obj_set_hidden(star_l, true);
+    lv_obj_set_hidden(star_r, true);
 
     lv_obj_set_size(eye_l, EYE_W, EYE_H);
     lv_obj_set_size(eye_r, EYE_W, EYE_H);
@@ -102,10 +108,9 @@ static void reset_eyes_geometry(void)
 }
 
 /* ============================================================
- * Animaciones individuales por emoción
+ * Animaciones individuales por emoción (Modo Mascota)
  * ============================================================ */
 
-/* 1. NEUTRAL: Parpadeo periódico + mirada suave izquierda/derecha */
 static void start_neutral_anims(void)
 {
     lv_anim_t blink;
@@ -139,7 +144,6 @@ static void start_neutral_anims(void)
     lv_anim_start(&look);
 }
 
-/* 2. HAPPY (Feliz ^ ^): Mejilla negra sube formando arcos + rebote alegre */
 static void start_happy_anims(void)
 {
     lv_obj_set_style_radius(eye_l, EYE_W / 2, 0);
@@ -163,14 +167,12 @@ static void start_happy_anims(void)
     lv_anim_start(&bounce);
 }
 
-/* 3. ANGRY (Enojado \ /): Simetría perfecta gracias al pivote centrado */
 static void start_angry_anims(void)
 {
     lv_obj_set_style_radius(eye_l, 5, 0);
     lv_obj_set_style_radius(eye_r, 5, 0);
 
     int center_x = -(LID_W - EYE_W) / 2;
-    /* Misma posición Y y ángulos opuestos exactos (+23° y -23°) */
     lv_obj_set_pos(lid_l, center_x, -5);
     lv_obj_set_style_transform_rotation(lid_l, 230, 0);
 
@@ -193,14 +195,12 @@ static void start_angry_anims(void)
     lv_anim_start(&shake);
 }
 
-/* 4. SAD (Triste / \): Simetría perfecta con ángulos invertidos */
 static void start_sad_anims(void)
 {
     lv_obj_set_height(eye_l, 28);
     lv_obj_set_height(eye_r, 28);
 
     int center_x = -(LID_W - EYE_W) / 2;
-    /* Misma posición Y y ángulos opuestos exactos (-23° y +23°) */
     lv_obj_set_pos(lid_l, center_x, -6);
     lv_obj_set_style_transform_rotation(lid_l, -230, 0);
 
@@ -222,7 +222,6 @@ static void start_sad_anims(void)
     lv_anim_start(&droop);
 }
 
-/* 5. DIZZY (Mareado): Ojos desfasados girando en oposición */
 static void start_dizzy_anims(void)
 {
     lv_obj_set_style_radius(eye_l, EYE_W / 2, 0);
@@ -264,7 +263,6 @@ static void start_dizzy_anims(void)
     lv_anim_start(&sway);
 }
 
-/* 6. SLEEP (Dormido): Líneas horizontales que respiran suavemente */
 static void start_sleep_anims(void)
 {
     lv_obj_set_style_radius(eye_l, 3, 0);
@@ -287,7 +285,6 @@ static void start_sleep_anims(void)
     lv_anim_start(&breathe);
 }
 
-/* 7. LOVE (Enamorado): Corazones reales con animación de latido */
 static void start_love_anims(void)
 {
     lv_obj_set_hidden(eye_l, true);
@@ -298,7 +295,7 @@ static void start_love_anims(void)
     lv_anim_t beat;
     lv_anim_init(&beat);
     lv_anim_set_exec_cb(&beat, anim_scale_cb);
-    lv_anim_set_values(&beat, 230, 295); /* Escala de ~90% a ~115% */
+    lv_anim_set_values(&beat, 230, 295);
     lv_anim_set_duration(&beat, 220);
     lv_anim_set_playback_duration(&beat, 220);
     lv_anim_set_repeat_delay(&beat, 350);
@@ -310,14 +307,11 @@ static void start_love_anims(void)
     lv_anim_start(&beat);
 }
 
-/* 8. CURIOUS (Curioso): Ojos mirando hacia arriba con movimiento suave */
 static void start_curious_anims(void)
 {
-    /* Ojos un poco más altos (miran hacia arriba) */
     lv_obj_set_height(eye_l, EYE_H);
     lv_obj_set_height(eye_r, EYE_H);
 
-    /* Animación de "escaneo": mueven la mirada de izquierda a derecha lentamente */
     lv_anim_t scan;
     lv_anim_init(&scan);
     lv_anim_set_values(&scan, -8, 8);
@@ -334,6 +328,7 @@ static void start_curious_anims(void)
     lv_anim_set_exec_cb(&scan, anim_x_right_cb);
     lv_anim_start(&scan);
 }
+
 static void start_state_anims(eyes_state_t state)
 {
     reset_eyes_geometry();
@@ -362,12 +357,25 @@ static void start_state_anims(eyes_state_t state)
         break;
     case EYES_STATE_CURIOUS:
         start_curious_anims();
-
+        break;
+    /* Nuevos estados exclusivos de Modo Encuentro / Banda de Carnaval */
+    case EYES_STATE_RADAR:
+        eyes_anim_start_radar(eye_l, eye_r);
+        break;
+    case EYES_STATE_ALERT:
+        eyes_anim_start_alert(eye_l, eye_r);
+        break;
+    case EYES_STATE_EXCITED:
+        eyes_anim_start_excited(eye_l, eye_r, cheek_l, cheek_r);
+        break;
+    case EYES_STATE_PARTY:
+        eyes_anim_start_party(eye_l, eye_r, star_l, star_r);
         break;
     default:
         break;
     }
 }
+
 /* Helper para crear cada ojo con sus párpados recortados */
 static lv_obj_t *create_single_eye(int offset_x, lv_obj_t **out_lid, lv_obj_t **out_cheek)
 {
@@ -382,7 +390,7 @@ static lv_obj_t *create_single_eye(int offset_x, lv_obj_t **out_lid, lv_obj_t **
     lv_obj_set_overflow_visible(eye, false);
     lv_obj_set_style_clip_corner(eye, true, 0);
     lv_obj_align(eye, LV_ALIGN_CENTER, offset_x, EYE_OFFSET_Y);
-    /* Párpado superior con pivote en su centro exacto */
+
     lv_obj_t *lid = lv_obj_create(eye);
     lv_obj_set_size(lid, LID_W, LID_H);
     lv_obj_set_style_bg_color(lid, lv_color_black(), 0);
@@ -392,7 +400,7 @@ static lv_obj_t *create_single_eye(int offset_x, lv_obj_t **out_lid, lv_obj_t **
     lv_obj_set_scrollable(lid, false);
     lv_obj_set_style_transform_pivot_x(lid, LID_W / 2, 0);
     lv_obj_set_style_transform_pivot_y(lid, LID_H / 2, 0);
-    /* Párpado inferior para sonrisa */
+
     lv_obj_t *cheek = lv_obj_create(eye);
     lv_obj_set_size(cheek, EYE_W + 8, EYE_H);
     lv_obj_set_style_bg_color(cheek, lv_color_black(), 0);
@@ -400,10 +408,12 @@ static lv_obj_t *create_single_eye(int offset_x, lv_obj_t **out_lid, lv_obj_t **
     lv_obj_set_style_border_width(cheek, 0, 0);
     lv_obj_set_style_radius(cheek, (EYE_W + 8) / 2, 0);
     lv_obj_set_scrollable(cheek, false);
+
     *out_lid = lid;
     *out_cheek = cheek;
     return eye;
 }
+
 /* Helper para construir un corazón compuesto por 2 círculos + rombo */
 static lv_obj_t *create_heart_eye(int offset_x)
 {
@@ -416,7 +426,7 @@ static lv_obj_t *create_heart_eye(int offset_x)
     lv_obj_set_style_transform_pivot_x(cont, 14, 0);
     lv_obj_set_style_transform_pivot_y(cont, 13, 0);
     lv_obj_align(cont, LV_ALIGN_CENTER, offset_x, EYE_OFFSET_Y);
-    /* Lóbulo izquierdo */
+
     lv_obj_t *lobe_l = lv_obj_create(cont);
     lv_obj_set_size(lobe_l, 15, 15);
     lv_obj_set_style_radius(lobe_l, LV_RADIUS_CIRCLE, 0);
@@ -424,7 +434,7 @@ static lv_obj_t *create_heart_eye(int offset_x)
     lv_obj_set_style_bg_opa(lobe_l, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(lobe_l, 0, 0);
     lv_obj_set_pos(lobe_l, 1, 1);
-    /* Lóbulo derecho */
+
     lv_obj_t *lobe_r = lv_obj_create(cont);
     lv_obj_set_size(lobe_r, 15, 15);
     lv_obj_set_style_radius(lobe_r, LV_RADIUS_CIRCLE, 0);
@@ -432,7 +442,7 @@ static lv_obj_t *create_heart_eye(int offset_x)
     lv_obj_set_style_bg_opa(lobe_r, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(lobe_r, 0, 0);
     lv_obj_set_pos(lobe_r, 12, 1);
-    /* Punta inferior (cuadrado de 15x15 rotado 45°) */
+
     lv_obj_t *tip = lv_obj_create(cont);
     lv_obj_set_size(tip, 15, 15);
     lv_obj_set_style_radius(tip, 1, 0);
@@ -443,12 +453,14 @@ static lv_obj_t *create_heart_eye(int offset_x)
     lv_obj_set_style_transform_pivot_y(tip, 7, 0);
     lv_obj_set_style_transform_rotation(tip, 450, 0);
     lv_obj_set_pos(tip, 6, 6);
+
     lv_obj_set_hidden(cont, true);
     return cont;
 }
+
 /* ============================================================
-• API pública
-• ============================================================ */
+ * API pública
+ * ============================================================ */
 void eyes_ui_create(void)
 {
     if (!display_lock())
@@ -456,14 +468,19 @@ void eyes_ui_create(void)
     scr_eyes = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_eyes, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr_eyes, LV_OPA_COVER, 0);
+
     eye_l = create_single_eye(-EYE_OFFSET_X, &lid_l, &cheek_l);
     eye_r = create_single_eye(EYE_OFFSET_X, &lid_r, &cheek_r);
     heart_l = create_heart_eye(-EYE_OFFSET_X);
     heart_r = create_heart_eye(EYE_OFFSET_X);
+    star_l = eyes_create_star_eye(scr_eyes, -EYE_OFFSET_X);
+    star_r = eyes_create_star_eye(scr_eyes, EYE_OFFSET_X);
+
     start_state_anims(current_state);
     display_unlock();
     ESP_LOGI(TAG, "Pantalla de ojos creada");
 }
+
 void eyes_ui_show(void)
 {
     if (!display_lock())
@@ -472,6 +489,7 @@ void eyes_ui_show(void)
         lv_screen_load(scr_eyes);
     display_unlock();
 }
+
 void eyes_ui_set_state(eyes_state_t state)
 {
     if (state >= EYES_STATE_COUNT)
@@ -485,6 +503,7 @@ void eyes_ui_set_state(eyes_state_t state)
     display_unlock();
     ESP_LOGI(TAG, "Estado de ojos -> %d", (int)state);
 }
+
 eyes_state_t eyes_ui_get_state(void)
 {
     return current_state;
