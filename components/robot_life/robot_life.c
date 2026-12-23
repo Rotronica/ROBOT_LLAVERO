@@ -481,7 +481,8 @@ void robot_life_pause(void)
 
 /**
  * @brief Reanuda la máquina emocional al salir del menú hacia la pantalla de ojos.
- * @note Si hay compañeros cerca, bloquea el modo Tamagotchi y espera en silencio a la siguiente vuelta.
+ * @note Calcula la fase de proximidad real según el RSSI actual para restaurar la
+ *       expresión exacta (`RADAR`, `ALERT`, `EXCITED` o `PARTY`) sin falsos bailes.
  */
 void robot_life_resume(void)
 {
@@ -493,8 +494,22 @@ void robot_life_resume(void)
         if (rssi >= -86)
         {
             in_encounter_range = true;
-            eyes_ui_set_state(waiting_next_round ? EYES_STATE_EXCITED : EYES_STATE_PARTY);
-            ESP_LOGI(TAG, "Saliendo del menú -> Compañero cerca (RSSI=%d), esperando siguiente vuelta.", rssi);
+
+            /* Determina la fase exacta según el RSSI actual (sin sonido de transición) */
+            proximity_phase_t p;
+            if (rssi >= -55)
+                p = PROXIMITY_PHASE_FOUND;
+            else if (rssi >= -66)
+                p = PROXIMITY_PHASE_NEAR;
+            else if (rssi >= -76)
+                p = PROXIMITY_PHASE_MEDIUM;
+            else
+                p = PROXIMITY_PHASE_FAR;
+
+            current_encounter_phase = p;
+            apply_encounter_eyes(p, false);
+
+            ESP_LOGI(TAG, "Saliendo del menú -> Fase restaurada=%d (RSSI=%d).", p, rssi);
             return;
         }
     }
@@ -505,6 +520,7 @@ void robot_life_resume(void)
     eyes_ui_set_state(EYES_STATE_NEUTRAL);
     reset_tamagotchi_timer();
 }
+
 
 /**
  * @brief Restaura el estado emocional despierto y reinicia contadores (usado tras arranque o reset).
