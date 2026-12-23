@@ -1,47 +1,76 @@
+/**
+ * @file sound_engine.c
+ * @brief Implementación del motor de audio basado en periférico LEDC y FreeRTOS.
+ *
+ * MANTENIMIENTO:
+ * - Utiliza `vTaskDelayUntil()` para mantener una cadencia absoluta y evitar que
+ *   las interrupciones de Wi-Fi o refresco OLED acumulen desfase entre robots.
+ * - Al finalizar naturalmente una secuencia, notifica a `robot_network` mediante
+ *   `robot_network_notify_song_finished()` para permitir el bucle continuo en banda.
+ */
+
 #include "sound_engine.h"
 #include "driver/ledc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 
-#define BUZZER_GPIO 4 // Ajusta a tu pin
-#define LEDC_TIMER LEDC_TIMER_0
-#define LEDC_CHANNEL LEDC_CHANNEL_0
-#define LEDC_MODE LEDC_LOW_SPEED_MODE
+#define BUZZER_GPIO 4                 /**< Pin GPIO conectado al buzzer pasivo */
+#define LEDC_TIMER LEDC_TIMER_0       /**< Temporizador hardware LEDC */
+#define LEDC_CHANNEL LEDC_CHANNEL_0   /**< Canal PWM LEDC */
+#define LEDC_MODE LEDC_LOW_SPEED_MODE /**< Modo de velocidad (compatible con ESP32-C3) */
 
 static const char *TAG = "SOUND_ENGINE";
-static TaskHandle_t sound_task = NULL;
-static bool is_playing = false;
 
-// Variables globales para pasar la melodía a la tarea
-static const sound_note_t *current_notes = NULL;
-static size_t current_count = 0;
+static TaskHandle_t sound_task = NULL;           /**< Handle de la tarea de reproducción activa */
+static volatile bool is_playing = false;         /**< Bandera de estado de reproducción */
+static const sound_note_t *current_notes = NULL; /**< Puntero a la partitura actual */
+static size_t current_count = 0;                 /**< Total de notas de la partitura actual */
 
+/* Notificación externa hacia robot_network cuando concluye la melodía completa */
+extern void robot_network_notify_song_finished(void);
+
+/**
+ * @brief Tarea FreeRTOS que recorre el arreglo de notas con temporización absoluta.
+ */
 static void sound_task_fn(void *arg)
 {
+    (void)arg;
+    TickType_t last_wake_time = xTaskGetTickCount();
+
     for (size_t i = 0; i < current_count; i++)
     {
         if (current_notes[i].freq == 0)
         {
-            // Silencio
+            /* Silencio: ciclo de trabajo a 0% */
             ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, 0);
             ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
         }
         else
         {
+            /* Nota activa: ajusta frecuencia y aplica onda cuadrada (50% duty = 512/1024) */
             ledc_set_freq(LEDC_MODE, LEDC_TIMER, current_notes[i].freq);
-            ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, 512); // 50%
+            ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, 512);
             ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
         }
-        vTaskDelay(pdMS_TO_TICKS(current_notes[i].duration));
+
+        TickType_t ticks = pdMS_TO_TICKS(current_notes[i].duration);
+        if (ticks > 0)
+        {
+            vTaskDelayUntil(&last_wake_time, ticks);
+        }
     }
 
-    // Apagar buzzer
+    /* Silenciar buzzer al completar la partitura */
     ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, 0);
     ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
 
     is_playing = false;
     sound_task = NULL;
+
+    /* Avisar a la red ESP-NOW que terminó la pista para habilitar repetición continua */
+    robot_network_notify_song_finished();
+
     vTaskDelete(NULL);
 }
 
@@ -63,6 +92,7 @@ void sound_engine_init(void)
         .duty = 0,
         .hpoint = 0};
     ledc_channel_config(&ch_cfg);
+
     ESP_LOGI(TAG, "Motor de sonido inicializado");
 }
 
