@@ -325,6 +325,13 @@ static void on_band_music_stop(void)
 static void enter_sleep_sequence(void)
 {
     ESP_LOGI(TAG, "Iniciando secuencia de sueño...");
+
+    /* Apagamos la red ESP-NOW antes de entrar en Light Sleep */
+    if (robot_network_is_enabled())
+    {
+        robot_network_set_enabled(false);
+    }
+
     main_set_waking_up(true);
     robot_sleep_enter(NULL); // Bloquea aquí hasta que el hardware despierta
 
@@ -348,7 +355,16 @@ static void enter_sleep_sequence(void)
     if (wakeup_debounce_timer)
         xTimerStart(wakeup_debounce_timer, 0);
     reset_tamagotchi_timer();
+
+    /* Reactiva el Modo Encuentro si estaba guardado como activo en NVS */
+    if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
+    {
+        robot_network_set_enabled(true);
+        ESP_LOGI(TAG, "Modo Encuentro reactivado tras despertar.");
+    }
 }
+
+
 
 /* ============================================================================
  * API PÚBLICA DEL MÓDULO
@@ -534,5 +550,10 @@ void robot_life_wakeup(void)
     in_encounter_range = false;
     current_encounter_phase = PROXIMITY_PHASE_SOLO;
     reset_tamagotchi_timer();
+    /* Reactiva el Modo Encuentro si estaba activo en NVS */
+    if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
+    {
+        robot_network_set_enabled(true);
+    }
     ESP_LOGI(TAG, "Lógica de vida despertada. Caricias reseteadas.");
 }
