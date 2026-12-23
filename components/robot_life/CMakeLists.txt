@@ -5,4 +5,5 @@ idf_component_register(SRCS "robot_life.c"
                                 app_fsm
                                 robot_audio
                                 robot_network
-                                robot_settings_nvs)
+                                robot_settings_nvs
+				display)

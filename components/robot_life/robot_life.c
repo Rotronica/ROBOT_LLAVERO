@@ -5,20 +5,23 @@
  *
  * ARQUITECTURA DEL MÓDULO:
  * Este módulo actúa como el "cerebro emocional" del robot y arbitra entre dos modos de operación:
- *   1. MODO MASCOTA (Tamagotchi): Cuando el robot está solo (PROXIMITY_PHASE_SOLO).
+ *   1. MODO MASCOTA (Tamagotchi): Cuando el robot está solo (`PROXIMITY_PHASE_SOLO`).
  *      - Responde a caricias táctiles (1-3: feliz, 4: amor, 5: dormir).
- *      - Si no recibe atención en 15 s pasa a triste (SAD), y tras otros 15 s entra en sueño profundo.
+ *      - Si no recibe atención en 15 s pasa a triste (`SAD`), y tras otros 15 s va a dormir:
+ *        * Si el Modo Encuentro está DESACTIVADO: entra a Light Sleep real (apaga pantalla y Wi-Fi).
+ *        * Si el Modo Encuentro está ACTIVADO: entra en **Radar Standby** (apaga solo la pantalla
+ *          OLED para ahorrar batería, pero deja ESP-NOW escuchando al 100% para despertar al
+ *          instante si otro robot se acerca o si el usuario toca el sensor).
  *   2. MODO ENCUENTRO / BANDA: Cuando detecta otros robots por ESP-NOW.
  *      - Congela el temporizador Tamagotchi para evitar que se entristezca o duerma en grupo.
- *      - Cambia los ojos según la distancia RSSI (RADAR -> ALERT -> EXCITED -> PARTY).
+ *      - Cambia los ojos según la distancia RSSI (`RADAR` -> `ALERT` -> `EXCITED` -> `PARTY`).
  *      - Dispara y detiene la reproducción musical sincronizada de la banda.
- *      - Si el usuario entra y sale del menú a mitad de canción, espera en silencio con ojos
- *        emocionados (`EYES_STATE_EXCITED`) hasta la siguiente vuelta para entrar sincronizado.
  */
 
 #include <stdint.h>
 #include "robot_life.h"
 #include "eyes_ui.h"
+#include "display.h"            // Para apagar/encender solo la OLED en Radar Standby
 #include "robot_sleep.h"
 #include "app_fsm.h"            // Para forzar retorno a la pantalla de ojos al despertar
 #include "robot_audio.h"        // Control de efectos de sonido y pistas de banda
@@ -41,13 +44,14 @@ static const char *TAG = "ROBOT_LIFE";
 #define CARESS_LOVE_THRESHOLD 4       /**< Número de toques consecutivos para mostrar ojos de amor */
 #define CARESS_SLEEP_THRESHOLD 5      /**< Número de toques consecutivos para mandar a dormir manualmente */
 #define WAKEUP_DEBOUNCE_MS 500        /**< Tiempo de bloqueo táctil tras despertar para evitar falsos toques */
-#define SLEEP_VISUAL_DELAY_MS 3000    /**< Tiempo mostrando ojos cerrados antes de apagar el sistema */
+#define SLEEP_VISUAL_DELAY_MS 3000    /**< Tiempo mostrando ojos cerrados antes de apagar pantalla/sistema */
 
 /* ============================================================================
  * VARIABLES DE ESTADO INTERNO
  * ============================================================================ */
 static uint8_t caress_count = 0;                                         /**< Contador acumulado de caricias en la ventana activa */
-static bool is_asleep = false;                                           /**< true si el robot está en proceso de sueño o dormido */
+static bool is_asleep = false;                                           /**< true durante la animación previa a dormir o en Light Sleep */
+static bool is_radar_standby = false;                                    /**< true si apagó la OLED por sueño con Modo Encuentro activo */
 static bool ignore_input = false;                                        /**< true durante el debounce posterior al despertar */
 static bool is_paused = false;                                           /**< true mientras el usuario navega por el menú de opciones */
 static bool in_encounter_range = false;                                  /**< true mientras exista al menos un robot compañero en rango */
@@ -59,7 +63,7 @@ static proximity_phase_t current_encounter_phase = PROXIMITY_PHASE_SOLO; /**< Ú
 static TimerHandle_t tamagotchi_timer = NULL;      /**< Controla la transición Neutral -> Triste -> Dormido */
 static TimerHandle_t caress_timer = NULL;          /**< Devuelve los ojos a Neutral tras una caricia */
 static TimerHandle_t wakeup_debounce_timer = NULL; /**< Libera el bloqueo táctil tras despertar */
-static TimerHandle_t sleep_delay_timer = NULL;     /**< Ejecuta el apagado físico tras la animación de sueño */
+static TimerHandle_t sleep_delay_timer = NULL;     /**< Ejecuta el apagado tras la animación de ojos cerrados */
 
 /* Prototipos internos y dependencias externas */
 static void enter_sleep_sequence(void);
@@ -73,8 +77,8 @@ extern void robot_network_set_music_stop_cb(void (*cb)(void));
 
 /**
  * @brief Actualiza la expresión de los ojos y efectos sonoros según la fase de proximidad.
- * @param phase Fase actual de cercanía (FAR, MEDIUM, NEAR, FOUND).
- * @param play_sound true para emitir el efecto sonoro de transición; false para restaurar solo visualmente.
+ * @param phase Fase actual de cercanía (`FAR`, `MEDIUM`, `NEAR`, `FOUND`).
+ * @param play_sound `true` para emitir el efecto sonoro de transición; `false` para restaurar solo visualmente.
  */
 static void apply_encounter_eyes(proximity_phase_t phase, bool play_sound)
 {
@@ -124,11 +128,11 @@ static void apply_encounter_eyes(proximity_phase_t phase, bool play_sound)
 
 /**
  * @brief Reinicia la cuenta regresiva hacia el estado triste (15 s).
- * @note Solo actúa si el robot está despierto, fuera del menú y sin compañeros cerca.
+ * @note Solo actúa si el robot está despierto, activo en pantalla, fuera del menú y sin compañeros cerca.
  */
 static void reset_tamagotchi_timer(void)
 {
-    if (tamagotchi_timer != NULL && !in_encounter_range && !is_paused && !is_asleep)
+    if (tamagotchi_timer != NULL && !in_encounter_range && !is_paused && !is_asleep && !is_radar_standby)
     {
         xTimerChangePeriod(tamagotchi_timer, pdMS_TO_TICKS(TIME_TO_SAD_MS), 0);
         xTimerReset(tamagotchi_timer, 0);
@@ -146,24 +150,38 @@ static void wakeup_debounce_cb(TimerHandle_t xTimer)
 }
 
 /**
- * @brief Callback del timer de sueño: inicia el apagado profundo tras mostrar ojos cerrados.
+ * @brief Callback del timer de sueño: se ejecuta 3 s después de cerrar los ojos.
+ *        - Con Modo Encuentro activo: apaga solo la pantalla OLED (`display_sleep()`) y deja
+ *          el radar ESP-NOW escuchando al 100%.
+ *        - Con Modo Encuentro desactivado: entra a Light Sleep real (`enter_sleep_sequence()`).
  */
 static void sleep_delay_cb(TimerHandle_t xTimer)
 {
     (void)xTimer;
+
+    if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
+    {
+        ESP_LOGI(TAG, "Animación de sueño terminada -> Radar Standby (OLED apagada, ESP-NOW activo al 100%%).");
+        is_asleep = false;
+        is_radar_standby = true;
+        caress_count = 0;
+        display_sleep();
+        return;
+    }
+
     ESP_LOGI(TAG, "Animación de sueño terminada. Apagando y durmiendo...");
     enter_sleep_sequence();
 }
 
 /**
  * @brief Máquina de estados por inactividad del modo Tamagotchi.
- *        - Primer vencimiento (15 s): pasa de NEUTRAL/HAPPY a SAD (triste).
- *        - Segundo vencimiento (15 s): pasa de SAD a SLEEP (sueño profundo).
+ *        - Primer vencimiento (15 s): pasa de `NEUTRAL`/`HAPPY` a `SAD` (triste).
+ *        - Segundo vencimiento (15 s): pasa de `SAD` a `SLEEP` (ojos cerrados 3 s).
  */
 static void tamagotchi_timer_cb(TimerHandle_t xTimer)
 {
     (void)xTimer;
-    if (is_asleep || is_paused || in_encounter_range)
+    if (is_asleep || is_paused || in_encounter_range || is_radar_standby)
         return;
 
     if (eyes_ui_get_state() == EYES_STATE_SAD)
@@ -196,17 +214,17 @@ static void caress_timeout_cb(TimerHandle_t xTimer)
     (void)xTimer;
     caress_count = 0;
 
-    if (is_asleep || is_paused)
+    if (is_asleep || is_paused || is_radar_standby)
         return;
 
-    // Si hay robots cerca, restaura la expresión visual de proximidad en lugar de NEUTRAL
+    /* Si hay robots cerca, restaura la expresión visual de proximidad en lugar de NEUTRAL */
     if (in_encounter_range)
     {
         apply_encounter_eyes(current_encounter_phase, false);
         return;
     }
 
-    // En modo solitario, vuelve a mirada neutral si no estaba triste
+    /* En modo solitario, vuelve a mirada neutral si no estaba triste */
     if (eyes_ui_get_state() != EYES_STATE_SAD)
     {
         eyes_ui_set_state(EYES_STATE_NEUTRAL);
@@ -219,7 +237,7 @@ static void caress_timeout_cb(TimerHandle_t xTimer)
  * ============================================================================ */
 
 /**
- * @brief Invocado por robot_network cuando cambia la fase de cercanía con otros robots.
+ * @brief Invocado por `robot_network` cuando cambia la fase de cercanía con otros robots.
  * @param phase Nueva fase calculada por histéresis RSSI.
  */
 static void on_proximity_change(proximity_phase_t phase)
@@ -229,11 +247,20 @@ static void on_proximity_change(proximity_phase_t phase)
     if (!robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
         return;
 
+    /* Si estaba en Radar Standby con la OLED apagada y detecta un compañero, enciende la pantalla */
+    if (is_radar_standby && phase != PROXIMITY_PHASE_SOLO)
+    {
+        is_radar_standby = false;
+        caress_count = 0;
+        display_wake();
+        ESP_LOGI(TAG, "¡Radar activado! Pantalla encendida por proximidad.");
+    }
+
     current_encounter_phase = phase;
 
     if (phase == PROXIMITY_PHASE_SOLO)
     {
-        // Al alejarse todos los compañeros, detiene la música y reactiva el ciclo Tamagotchi
+        /* Al alejarse todos los compañeros, detiene la música y reactiva el ciclo Tamagotchi */
         if (is_band_playing)
             robot_audio_stop();
 
@@ -242,13 +269,16 @@ static void on_proximity_change(proximity_phase_t phase)
         waiting_next_round = false;
         caress_count = 0;
 
-        eyes_ui_set_state(EYES_STATE_NEUTRAL);
-        reset_tamagotchi_timer();
+        if (!is_radar_standby)
+        {
+            eyes_ui_set_state(EYES_STATE_NEUTRAL);
+            reset_tamagotchi_timer();
+        }
         ESP_LOGI(TAG, "Fuera de rango (SOLO) -> Audio detenido y Tamagotchi reanudado.");
         return;
     }
 
-    // Al detectar un robot por primera vez, congela los timers de mascota
+    /* Al detectar un robot por primera vez, congela los timers de mascota */
     if (!in_encounter_range)
     {
         in_encounter_range = true;
@@ -265,7 +295,7 @@ static void on_proximity_change(proximity_phase_t phase)
 /**
  * @brief Invocado exactamente en el instante sincronizado para iniciar la música de banda.
  * @param song_index Índice de la melodía a reproducir.
- * @param assigned_role Instrumento asignado dinámicamente (0=Trompeta, 1=Barítono, 2=Trombón, 3=Saxo).
+ * @param assigned_role Instrumento asignado dinámicamente (`0=Trompeta`, `1=Barítono`, `2=Trombón`, `3=Saxo`).
  */
 static void on_band_music_start(uint8_t song_index, uint8_t assigned_role)
 {
@@ -273,6 +303,14 @@ static void on_band_music_start(uint8_t song_index, uint8_t assigned_role)
         return;
     if (!robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
         return;
+
+    /* Si estaba en Radar Standby con OLED apagada, la enciende al instante para la fiesta */
+    if (is_radar_standby)
+    {
+        is_radar_standby = false;
+        caress_count = 0;
+        display_wake();
+    }
 
     /* Aquí inicia una vuelta limpia sincronizada, por lo que termina cualquier espera previa */
     waiting_next_round = false;
@@ -302,7 +340,7 @@ static void on_band_music_stop(void)
     }
     is_band_playing = false;
 
-    if (!is_asleep && !is_paused)
+    if (!is_asleep && !is_paused && !is_radar_standby)
     {
         if (in_encounter_range)
         {
@@ -316,17 +354,16 @@ static void on_band_music_stop(void)
 }
 
 /* ============================================================================
- * GESTIÓN DE SUEÑO PROFUNDO (DEEP SLEEP)
+ * GESTIÓN DE SUEÑO PROFUNDO (LIGHT SLEEP)
  * ============================================================================ */
 
 /**
- * @brief Ejecuta la entrada a Deep Sleep y restaura el estado al despertar por toque.
+ * @brief Ejecuta la entrada a Light Sleep (cuando Modo Encuentro está desactivado) y restaura al despertar.
  */
 static void enter_sleep_sequence(void)
 {
     ESP_LOGI(TAG, "Iniciando secuencia de sueño...");
 
-    /* Apagamos la red ESP-NOW antes de entrar en Light Sleep */
     if (robot_network_is_enabled())
     {
         robot_network_set_enabled(false);
@@ -342,8 +379,9 @@ static void enter_sleep_sequence(void)
     vTaskDelay(pdMS_TO_TICKS(500));
     main_set_waking_up(false);
 
-    // Reseteo limpio de todas las banderas de estado
+    /* Reseteo limpio de todas las banderas de estado */
     is_asleep = false;
+    is_radar_standby = false;
     is_band_playing = false;
     waiting_next_round = false;
     in_encounter_range = false;
@@ -356,15 +394,12 @@ static void enter_sleep_sequence(void)
         xTimerStart(wakeup_debounce_timer, 0);
     reset_tamagotchi_timer();
 
-    /* Reactiva el Modo Encuentro si estaba guardado como activo en NVS */
     if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
     {
         robot_network_set_enabled(true);
         ESP_LOGI(TAG, "Modo Encuentro reactivado tras despertar.");
     }
 }
-
-
 
 /* ============================================================================
  * API PÚBLICA DEL MÓDULO
@@ -382,6 +417,7 @@ void robot_life_init(void)
 
     caress_count = 0;
     is_asleep = false;
+    is_radar_standby = false;
     ignore_input = false;
     is_paused = false;
     in_encounter_range = false;
@@ -400,20 +436,37 @@ void robot_life_init(void)
 
 /**
  * @brief Procesa un evento de toque/caricia desde el sensor capacitivo.
- * @return true si el toque fue consumido como interacción emocional; false si fue ignorado.
+ * @return `true` si el toque fue consumido como interacción; `false` si fue ignorado.
  */
 bool robot_life_process_caress(void)
 {
     if (ignore_input || is_asleep || is_paused)
         return false;
 
-    // Durante la ejecución musical en grupo se ignora el toque para no cortar la canción
+    /* Si estaba en Radar Standby (OLED apagada), el primer toque despierta la pantalla
+       igual que al salir de Light Sleep, sin contar como caricia */
+    if (is_radar_standby)
+    {
+        is_radar_standby = false;
+        caress_count = 0;
+        display_wake();
+        eyes_ui_set_state(EYES_STATE_NEUTRAL);
+        robot_audio_play_effect(EFFECT_WAKEUP);
+        ignore_input = true;
+        if (wakeup_debounce_timer)
+            xTimerStart(wakeup_debounce_timer, 0);
+        reset_tamagotchi_timer();
+        ESP_LOGI(TAG, "Despertado de Radar Standby por toque.");
+        return true;
+    }
+
+    /* Durante la ejecución musical en grupo se ignora el toque para no cortar la canción */
     if (is_band_playing)
     {
         return false;
     }
 
-    // En rango de encuentro (sin tocar música), muestra corazones por 1.5 s y restaura fase visual
+    /* En rango de encuentro (sin tocar música), muestra corazones por 1.5 s y restaura fase visual */
     if (in_encounter_range)
     {
         eyes_ui_set_state(EYES_STATE_LOVE);
@@ -426,7 +479,7 @@ bool robot_life_process_caress(void)
         return true;
     }
 
-    // Flujo normal del modo mascota (Tamagotchi)
+    /* Flujo normal del modo mascota (Tamagotchi) */
     caress_count++;
     ESP_LOGI(TAG, "Caricia. Total: %d", caress_count);
 
@@ -482,10 +535,15 @@ bool robot_life_process_caress(void)
 void robot_life_pause(void)
 {
     is_paused = true;
+    if (is_radar_standby)
+    {
+        is_radar_standby = false;
+        display_wake();
+    }
     if (is_band_playing)
     {
         robot_audio_stop();
-        waiting_next_round = true; // Marca que salió a mitad de canción para esperar la siguiente vuelta
+        waiting_next_round = true;
     }
     is_band_playing = false;
     robot_network_notify_song_finished();
@@ -511,7 +569,6 @@ void robot_life_resume(void)
         {
             in_encounter_range = true;
 
-            /* Determina la fase exacta según el RSSI actual (sin sonido de transición) */
             proximity_phase_t p;
             if (rssi >= -55)
                 p = PROXIMITY_PHASE_FOUND;
@@ -537,12 +594,16 @@ void robot_life_resume(void)
     reset_tamagotchi_timer();
 }
 
-
 /**
  * @brief Restaura el estado emocional despierto y reinicia contadores (usado tras arranque o reset).
  */
 void robot_life_wakeup(void)
 {
+    if (is_radar_standby)
+    {
+        is_radar_standby = false;
+        display_wake();
+    }
     eyes_ui_set_state(EYES_STATE_NEUTRAL);
     caress_count = 0;
     is_band_playing = false;
@@ -550,7 +611,7 @@ void robot_life_wakeup(void)
     in_encounter_range = false;
     current_encounter_phase = PROXIMITY_PHASE_SOLO;
     reset_tamagotchi_timer();
-    /* Reactiva el Modo Encuentro si estaba activo en NVS */
+
     if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
     {
         robot_network_set_enabled(true);
