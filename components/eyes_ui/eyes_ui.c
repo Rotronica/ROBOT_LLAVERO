@@ -29,8 +29,8 @@ static lv_obj_t *cheek_l = NULL;
 static lv_obj_t *cheek_r = NULL;
 static lv_obj_t *heart_l = NULL;
 static lv_obj_t *heart_r = NULL;
-static lv_obj_t *star_l = NULL;
-static lv_obj_t *star_r = NULL;
+static lv_obj_t *party_shades = NULL;
+
 
 static eyes_state_t current_state = EYES_STATE_NEUTRAL;
 
@@ -87,16 +87,15 @@ static void reset_eyes_geometry(void)
     lv_anim_del(cheek_r, NULL);
     lv_anim_del(heart_l, NULL);
     lv_anim_del(heart_r, NULL);
-    lv_anim_del(star_l, NULL);
-    lv_anim_del(star_r, NULL);
+    lv_anim_del(party_shades, NULL);
 
     /* Mostrar ojos blancos normales y ocultar corazones y estrellas */
     lv_obj_set_hidden(eye_l, false);
     lv_obj_set_hidden(eye_r, false);
     lv_obj_set_hidden(heart_l, true);
     lv_obj_set_hidden(heart_r, true);
-    lv_obj_set_hidden(star_l, true);
-    lv_obj_set_hidden(star_r, true);
+    lv_obj_set_hidden(party_shades, true);
+
 
     lv_obj_set_size(eye_l, EYE_W, EYE_H);
     lv_obj_set_size(eye_r, EYE_W, EYE_H);
@@ -114,6 +113,11 @@ static void reset_eyes_geometry(void)
     /* Esconder párpados inferiores */
     lv_obj_set_pos(cheek_l, -4, EYE_H + 4);
     lv_obj_set_pos(cheek_r, -4, EYE_H + 4);
+
+    // para detener el alternador cuando salga del estado PARTY:
+        if (enc_party_cycle_timer)
+        lv_timer_pause(enc_party_cycle_timer);
+
 }
 
 /* ============================================================
@@ -378,7 +382,7 @@ static void start_state_anims(eyes_state_t state)
         eyes_anim_start_excited(eye_l, eye_r, cheek_l, cheek_r);
         break;
     case EYES_STATE_PARTY:
-        eyes_anim_start_party(eye_l, eye_r, star_l, star_r);
+        eyes_anim_start_party(eye_l, eye_r, party_shades);
         break;
     default:
         break;
@@ -516,8 +520,7 @@ void eyes_ui_create(void)
     eye_r = create_single_eye(EYE_OFFSET_X, &lid_r, &cheek_r);
     heart_l = create_heart_eye(-EYE_OFFSET_X);
     heart_r = create_heart_eye(EYE_OFFSET_X);
-    star_l = eyes_create_star_eye(scr_eyes, -EYE_OFFSET_X);
-    star_r = eyes_create_star_eye(scr_eyes, EYE_OFFSET_X);
+    party_shades = eyes_create_party_shades(scr_eyes);
 
     //Creando e inicializando el icono de radar
     radar_badge = eyes_create_radar_badge(scr_eyes, &radar_arc1, &radar_arc2);

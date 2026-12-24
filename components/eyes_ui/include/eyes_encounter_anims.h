@@ -13,6 +13,19 @@
 #define ENC_EYE_OFFSET_X 24
 #define ENC_EYE_OFFSET_Y 8
 
+/**
+ * @brief Variables de control para alternar entre Diablito Bailando y Fuegos Artificiales.
+ */
+static lv_timer_t *enc_party_cycle_timer = NULL;
+static lv_obj_t *enc_party_eye_l = NULL;
+static lv_obj_t *enc_party_eye_r = NULL;
+static lv_obj_t *enc_party_layer = NULL;
+static bool enc_party_show_fireworks = false;
+
+static inline void enc_anim_fw_x_cb(void *var, int32_t v) { lv_obj_set_x((lv_obj_t *)var, v); }
+static inline void enc_anim_fw_y_cb(void *var, int32_t v) { lv_obj_set_y((lv_obj_t *)var, v); }
+static inline void enc_anim_horn_sway_cb(void *var, int32_t v) { lv_obj_set_style_transform_rotation((lv_obj_t *)var, v, 0); }
+
 /* Callbacks auxiliares de animación */
 static inline void enc_anim_x_l_cb(void *var, int32_t v) { lv_obj_set_x((lv_obj_t *)var, -ENC_EYE_OFFSET_X + v); }
 static inline void enc_anim_x_r_cb(void *var, int32_t v) { lv_obj_set_x((lv_obj_t *)var, ENC_EYE_OFFSET_X + v); }
@@ -20,54 +33,9 @@ static inline void enc_anim_y_cb(void *var, int32_t v) { lv_obj_set_y((lv_obj_t 
 static inline void enc_anim_scale_cb(void *var, int32_t v) { lv_obj_set_style_transform_scale((lv_obj_t *)var, v, 0); }
 static inline void enc_anim_rot_cb(void *var, int32_t v) { lv_obj_set_style_transform_rotation((lv_obj_t *)var, v, 0); }
 
-/**
- * @brief Construye un ojo en forma de Estrella / Destello de Carnaval (2 haces cruzados + rombo).
- */
-static inline lv_obj_t *eyes_create_star_eye(lv_obj_t *parent, int offset_x)
-{
-    lv_obj_t *cont = lv_obj_create(parent);
-    lv_obj_set_size(cont, 30, 30);
-    lv_obj_set_style_bg_opa(cont, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(cont, 0, 0);
-    lv_obj_set_style_pad_all(cont, 0, 0);
-    lv_obj_set_scrollable(cont, false);
-    lv_obj_set_style_transform_pivot_x(cont, 15, 0);
-    lv_obj_set_style_transform_pivot_y(cont, 15, 0);
-    lv_obj_align(cont, LV_ALIGN_CENTER, offset_x, ENC_EYE_OFFSET_Y);
 
-    /* Haz vertical alargado */
-    lv_obj_t *v_beam = lv_obj_create(cont);
-    lv_obj_set_size(v_beam, 10, 26);
-    lv_obj_set_style_radius(v_beam, 5, 0);
-    lv_obj_set_style_bg_color(v_beam, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(v_beam, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(v_beam, 0, 0);
-    lv_obj_align(v_beam, LV_ALIGN_CENTER, 0, 0);
 
-    /* Haz horizontal alargado */
-    lv_obj_t *h_beam = lv_obj_create(cont);
-    lv_obj_set_size(h_beam, 26, 10);
-    lv_obj_set_style_radius(h_beam, 5, 0);
-    lv_obj_set_style_bg_color(h_beam, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(h_beam, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(h_beam, 0, 0);
-    lv_obj_align(h_beam, LV_ALIGN_CENTER, 0, 0);
 
-    /* Núcleo central brillante rotado 45° */
-    lv_obj_t *core = lv_obj_create(cont);
-    lv_obj_set_size(core, 14, 14);
-    lv_obj_set_style_radius(core, 2, 0);
-    lv_obj_set_style_bg_color(core, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(core, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(core, 0, 0);
-    lv_obj_set_style_transform_pivot_x(core, 7, 0);
-    lv_obj_set_style_transform_pivot_y(core, 7, 0);
-    lv_obj_set_style_transform_rotation(core, 450, 0);
-    lv_obj_align(core, LV_ALIGN_CENTER, 0, 0);
-
-    lv_obj_set_hidden(cont, true);
-    return cont;
-}
 
 /**
  * 1. RADAR (Fase FAR): Visor estrecho escaneando el entorno de lado a lado.
@@ -146,43 +114,307 @@ static inline void eyes_anim_start_excited(lv_obj_t *eye_l, lv_obj_t *eye_r, lv_
 }
 
 /**
- * 4. PARTY / BANDA (Fase FOUND): Estrellas de Carnaval latiendo y bailando al compás 6/8 (405 ms).
+ * @brief Dispara la explosión radial de uno de los 3 fuegos artificiales en la zona azul.
+ * @param fw Contenedor del fuego artificial (18x18 px, con 8 chispas hijas).
+ * @param delay_ms Retardo inicial para escalonar los estallidos.
  */
-static inline void eyes_anim_start_party(lv_obj_t *eye_l, lv_obj_t *eye_r, lv_obj_t *star_l, lv_obj_t *star_r)
+static inline void enc_trigger_firework_burst(lv_obj_t *fw, uint32_t delay_ms)
 {
-    lv_obj_set_hidden(eye_l, true);
-    lv_obj_set_hidden(eye_r, true);
-    lv_obj_set_hidden(star_l, false);
-    lv_obj_set_hidden(star_r, false);
+    /* Vectores unitarios aproximados para 8 direcciones (N, NE, E, SE, S, SO, O, NO) */
+    const int dx[8] = {0, 8, 11, 8, 0, -8, -11, -8};
+    const int dy[8] = {-11, -8, 0, 8, 11, 8, 0, -8};
+    const int cx = 12; /* Centro del contenedor 26x26 */
+    const int cy = 12;
 
-    /* Pulso sincronizado con el tiempo fuerte de la Diablada (202 ms ida + 203 ms vuelta = 405 ms) */
-    lv_anim_t pulse;
-    lv_anim_init(&pulse);
-    lv_anim_set_exec_cb(&pulse, enc_anim_scale_cb);
-    lv_anim_set_values(&pulse, 220, 310);
-    lv_anim_set_duration(&pulse, 202);
-    lv_anim_set_playback_duration(&pulse, 203);
-    lv_anim_set_path_cb(&pulse, lv_anim_path_ease_out);
-    lv_anim_set_repeat_count(&pulse, LV_ANIM_REPEAT_INFINITE);
+    for (int i = 0; i < 8; i++)
+    {
+        lv_obj_t *spark = lv_obj_get_child(fw, i);
+        if (!spark)
+            continue;
 
-    lv_anim_set_var(&pulse, star_l);
-    lv_anim_start(&pulse);
-    lv_anim_set_var(&pulse, star_r);
-    lv_anim_start(&pulse);
+        lv_anim_del(spark, NULL);
+        lv_obj_set_pos(spark, cx, cy);
 
-    /* Balanceo festivo (inclinación -15° a +15°) */
-    lv_anim_t tilt;
-    lv_anim_init(&tilt);
-    lv_anim_set_exec_cb(&tilt, enc_anim_rot_cb);
-    lv_anim_set_values(&tilt, -150, 150);
-    lv_anim_set_duration(&tilt, 405);
-    lv_anim_set_playback_duration(&tilt, 405);
-    lv_anim_set_repeat_count(&tilt, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_t ax;
+        lv_anim_init(&ax);
+        lv_anim_set_var(&ax, spark);
+        lv_anim_set_exec_cb(&ax, enc_anim_fw_x_cb);
+        lv_anim_set_values(&ax, cx, cx + dx[i]);
+        lv_anim_set_duration(&ax, 550);
+        lv_anim_set_delay(&ax, delay_ms);
+        lv_anim_set_path_cb(&ax, lv_anim_path_ease_out);
+        lv_anim_set_repeat_delay(&ax, 250);
+        lv_anim_set_repeat_count(&ax, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_start(&ax);
 
-    lv_anim_set_var(&tilt, star_l);
-    lv_anim_start(&tilt);
-    lv_anim_set_var(&tilt, star_r);
-    lv_anim_start(&tilt);
+        lv_anim_t ay;
+        lv_anim_init(&ay);
+        lv_anim_set_var(&ay, spark);
+        lv_anim_set_exec_cb(&ay, enc_anim_fw_y_cb);
+        lv_anim_set_values(&ay, cy, cy + dy[i]);
+        lv_anim_set_duration(&ay, 550);
+        lv_anim_set_delay(&ay, delay_ms);
+        lv_anim_set_path_cb(&ay, lv_anim_path_ease_out);
+        lv_anim_set_repeat_delay(&ay, 250);
+        lv_anim_set_repeat_count(&ay, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_start(&ay);
+    }
+}
+
+/**
+ * @brief Aplica la sub-escena activa de PARTY:
+ *        `false` = Diablito feliz con cuernos bailando | `true` = Fuegos artificiales reventando.
+ */
+static inline void enc_apply_party_subscene(void)
+{
+    if (!enc_party_layer || !enc_party_eye_l || !enc_party_eye_r)
+        return;
+
+    lv_obj_t *horn_l = lv_obj_get_child(enc_party_layer, 0);
+    lv_obj_t *horn_r = lv_obj_get_child(enc_party_layer, 1);
+
+    if (!enc_party_show_fireworks)
+    {
+        /* ESCENA 1: DIABLITO FELIZ CON CUERNOS BAILANDO */
+        lv_obj_set_hidden(enc_party_eye_l, false);
+        lv_obj_set_hidden(enc_party_eye_r, false);
+        if (horn_l) lv_obj_set_hidden(horn_l, false);
+        if (horn_r) lv_obj_set_hidden(horn_r, false);
+
+        /* Ocultar los 3 fuegos artificiales */
+        for (int f = 0; f < 3; f++)
+        {
+            lv_obj_t *fw = lv_obj_get_child(enc_party_layer, 2 + f);
+            if (fw) lv_obj_set_hidden(fw, true);
+        }
+
+        /* Ojos arqueados (^ ^) saltando */
+        lv_obj_set_style_radius(enc_party_eye_l, ENC_EYE_W / 2, 0);
+        lv_obj_set_style_radius(enc_party_eye_r, ENC_EYE_W / 2, 0);
+        lv_obj_t *cheek_l = lv_obj_get_child(enc_party_eye_l, 1);
+        lv_obj_t *cheek_r = lv_obj_get_child(enc_party_eye_r, 1);
+        if (cheek_l && cheek_r)
+        {
+            lv_obj_set_pos(cheek_l, -4, 13);
+            lv_obj_set_pos(cheek_r, -4, 13);
+        }
+
+        lv_anim_del(enc_party_eye_l, NULL);
+        lv_anim_del(enc_party_eye_r, NULL);
+        lv_anim_t bounce;
+        lv_anim_init(&bounce);
+        lv_anim_set_exec_cb(&bounce, enc_anim_y_cb);
+        lv_anim_set_values(&bounce, 3, -5);
+        lv_anim_set_duration(&bounce, 202);
+        lv_anim_set_playback_duration(&bounce, 203);
+        lv_anim_set_path_cb(&bounce, lv_anim_path_ease_in_out);
+        lv_anim_set_repeat_count(&bounce, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_var(&bounce, enc_party_eye_l);
+        lv_anim_start(&bounce);
+        lv_anim_set_var(&bounce, enc_party_eye_r);
+        lv_anim_start(&bounce);
+
+        /* Balanceo de cuernos */
+        if (horn_l && horn_r)
+        {
+            lv_anim_del(horn_l, NULL);
+            lv_anim_del(horn_r, NULL);
+            lv_anim_t sway;
+            lv_anim_init(&sway);
+            lv_anim_set_exec_cb(&sway, enc_anim_horn_sway_cb);
+            lv_anim_set_values(&sway, -90, 90);
+            lv_anim_set_duration(&sway, 405);
+            lv_anim_set_playback_duration(&sway, 405);
+            lv_anim_set_path_cb(&sway, lv_anim_path_ease_in_out);
+            lv_anim_set_repeat_count(&sway, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_set_var(&sway, horn_l);
+            lv_anim_start(&sway);
+            lv_anim_set_var(&sway, horn_r);
+            lv_anim_start(&sway);
+        }
+    }
+    else
+    {
+        /* ESCENA 2: FUEGOS ARTIFICIALES REVENTANDO EN LA ZONA AZUL */
+        lv_obj_set_hidden(enc_party_eye_l, true);
+        lv_obj_set_hidden(enc_party_eye_r, true);
+        if (horn_l) lv_obj_set_hidden(horn_l, true);
+        if (horn_r) lv_obj_set_hidden(horn_r, true);
+
+        const uint32_t delays[3] = {0, 260, 520};
+        for (int f = 0; f < 3; f++)
+        {
+            lv_obj_t *fw = lv_obj_get_child(enc_party_layer, 2 + f);
+            if (fw)
+            {
+                lv_obj_set_hidden(fw, false);
+                enc_trigger_firework_burst(fw, delays[f]);
+            }
+        }
+    }
+}
+
+static inline void enc_party_cycle_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!enc_party_layer || lv_obj_has_flag(enc_party_layer, LV_OBJ_FLAG_HIDDEN))
+        return;
+
+    enc_party_show_fireworks = !enc_party_show_fireworks;
+    enc_apply_party_subscene();
+}
+
+/**
+ * @brief Construye la capa festiva de Carnaval (`party_shades` reutilizado):
+ *        - Hijos 0 y 1: Cuernos afilados de Diablo en la franja amarilla (`y = 1..14`).
+ *        - Hijos 2, 3 y 4: Tres fuegos artificiales radiales de 8 chispas en zona azul (`y = 18..62`).
+ */
+static inline lv_obj_t *eyes_create_party_shades(lv_obj_t *parent)
+{
+    lv_obj_t *layer = lv_obj_create(parent);
+    lv_obj_set_size(layer, 128, 64);
+    lv_obj_set_style_bg_opa(layer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(layer, 0, 0);
+    lv_obj_set_style_pad_all(layer, 0, 0);
+    lv_obj_set_scrollable(layer, false);
+    lv_obj_align(layer, LV_ALIGN_CENTER, 0, 0);
+
+    static const uint16_t horn_l_bitmap[14] = {
+        0b00001000000000,
+        0b00011000000000,
+        0b00111000000000,
+        0b01111000000000,
+        0b01111100000000,
+        0b11111100000000,
+        0b11111110000000,
+        0b11111111000000,
+        0b01111111100000,
+        0b01111111110000,
+        0b00111111111000,
+        0b00011111111100,
+        0b00001111111110,
+        0b00000111111111
+    };
+
+    /* Hijo 0: Cuerno izquierdo */
+    lv_obj_t *horn_l = lv_obj_create(layer);
+    lv_obj_set_size(horn_l, 14, 14);
+    lv_obj_set_style_bg_opa(horn_l, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(horn_l, 0, 0);
+    lv_obj_set_style_pad_all(horn_l, 0, 0);
+    lv_obj_set_style_transform_pivot_x(horn_l, 10, 0);
+    lv_obj_set_style_transform_pivot_y(horn_l, 14, 0);
+    lv_obj_set_pos(horn_l, 26, 1);
+
+    for (int y = 0; y < 14; y++)
+    {
+        int start_x = -1, width = 0;
+        for (int x = 0; x < 14; x++)
+        {
+            if (horn_l_bitmap[y] & (1 << (13 - x)))
+            {
+                if (start_x == -1) start_x = x;
+                width++;
+            }
+        }
+        if (width > 0)
+        {
+            lv_obj_t *row = lv_obj_create(horn_l);
+            lv_obj_set_size(row, width, 1);
+            lv_obj_set_style_bg_color(row, lv_color_white(), 0);
+            lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(row, 0, 0);
+            lv_obj_set_style_radius(row, 0, 0);
+            lv_obj_set_pos(row, start_x, y);
+        }
+    }
+
+    /* Hijo 1: Cuerno derecho */
+    lv_obj_t *horn_r = lv_obj_create(layer);
+    lv_obj_set_size(horn_r, 14, 14);
+    lv_obj_set_style_bg_opa(horn_r, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(horn_r, 0, 0);
+    lv_obj_set_style_pad_all(horn_r, 0, 0);
+    lv_obj_set_style_transform_pivot_x(horn_r, 4, 0);
+    lv_obj_set_style_transform_pivot_y(horn_r, 14, 0);
+    lv_obj_set_pos(horn_r, 86, 1);
+
+    for (int y = 0; y < 14; y++)
+    {
+        int start_x = -1, width = 0;
+        for (int x = 0; x < 14; x++)
+        {
+            if (horn_l_bitmap[y] & (1 << x))
+            {
+                if (start_x == -1) start_x = x;
+                width++;
+            }
+        }
+        if (width > 0)
+        {
+            lv_obj_t *row = lv_obj_create(horn_r);
+            lv_obj_set_size(row, width, 1);
+            lv_obj_set_style_bg_color(row, lv_color_white(), 0);
+            lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(row, 0, 0);
+            lv_obj_set_style_radius(row, 0, 0);
+            lv_obj_set_pos(row, start_x, y);
+        }
+    }
+
+    /* Hijos 2, 3 y 4: Tres fuegos artificiales en la zona azul (y >= 18) */
+    const int fw_x[3] = {14, 51, 88};
+    const int fw_y[3] = {28, 20, 32};
+    for (int f = 0; f < 3; f++)
+    {
+        lv_obj_t *fw = lv_obj_create(layer);
+        lv_obj_set_size(fw, 26, 26);
+        lv_obj_set_style_bg_opa(fw, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(fw, 0, 0);
+        lv_obj_set_style_pad_all(fw, 0, 0);
+        lv_obj_set_scrollable(fw, false);
+        lv_obj_set_pos(fw, fw_x[f], fw_y[f]);
+
+        for (int s = 0; s < 8; s++)
+        {
+            lv_obj_t *spark = lv_obj_create(fw);
+            lv_obj_set_size(spark, 2, 2);
+            lv_obj_set_style_bg_color(spark, lv_color_white(), 0);
+            lv_obj_set_style_bg_opa(spark, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(spark, 0, 0);
+            lv_obj_set_style_radius(spark, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_pos(spark, 12, 12);
+        }
+        lv_obj_set_hidden(fw, true);
+    }
+
+    lv_obj_set_hidden(layer, true);
+    return layer;
+}
+
+/**
+ * 4. PARTY / BANDA (Fase FOUND): Alterna cada 3.24 s (8 pulsos de 405 ms) entre
+ *    el Diablito feliz bailando con cuernos y los Fuegos Artificiales estallando.
+ */
+static inline void eyes_anim_start_party(lv_obj_t *eye_l, lv_obj_t *eye_r, lv_obj_t *layer)
+{
+    enc_party_eye_l = eye_l;
+    enc_party_eye_r = eye_r;
+    enc_party_layer = layer;
+    enc_party_show_fireworks = false; /* Siempre empieza mostrando al Diablito bailando */
+
+    lv_obj_set_hidden(layer, false);
+    enc_apply_party_subscene();
+
+    if (!enc_party_cycle_timer)
+    {
+        enc_party_cycle_timer = lv_timer_create(enc_party_cycle_timer_cb, 3240, NULL);
+    }
+    else
+    {
+        lv_timer_reset(enc_party_cycle_timer);
+        lv_timer_resume(enc_party_cycle_timer);
+    }
 }
 
 /**
