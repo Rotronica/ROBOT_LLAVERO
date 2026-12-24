@@ -240,6 +240,7 @@ void settings_ui_toggle(void)
         break;
     case SETTING_SOUND:
         robot_settings_nvs_set(SETTINGS_KEY_SOUND, values[selected_index]);
+        robot_audio_set_enabled(values[selected_index]);
         break;
     default:
         break;

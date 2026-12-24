@@ -2,7 +2,7 @@
 #include "sound_engine.h"
 #include "melody_diablada.h"
 #include "banda_carnaval.h"
-// #include "robot_settings.h" // Asumimos que ya tienes este módulo o lo crearás
+#include "robot_settings_nvs.h" 
 #include "esp_log.h"
 
 static const char *TAG = "ROBOT_AUDIO";
@@ -272,8 +272,10 @@ static const sound_note_t wakeup_notes[] = {
 void robot_audio_init(void)
 {
     sound_engine_init();
-    // Aquí podrías leer el estado del audio desde robot_settings
-    // audio_enabled = robot_settings_get_audio_enabled();
+    /* Aplicar el estado del audio guardado en NVS */
+    bool sound_enabled = robot_settings_nvs_get(SETTINGS_KEY_SOUND);
+    robot_audio_set_enabled(sound_enabled);
+    ESP_LOGI(TAG, "Audio %s (desde NVS)", sound_enabled ? "ON" : "OFF");
     ESP_LOGI(TAG, "Módulo de audio inicializado");
 }
 
