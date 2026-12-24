@@ -184,3 +184,57 @@ static inline void eyes_anim_start_party(lv_obj_t *eye_l, lv_obj_t *eye_r, lv_ob
     lv_anim_set_var(&tilt, star_r);
     lv_anim_start(&tilt);
 }
+
+/**
+ * @brief Crea el ícono compacto de antena/radar (18x14 px) para la franja amarilla superior.
+ * @param parent Pantalla padre (`scr_eyes`).
+ * @param out_arc1 Puntero donde se guarda la primera onda interna.
+ * @param out_arc2 Puntero donde se guarda la segunda onda externa.
+ * @return Contenedor raíz del badge de radar.
+ */
+static inline lv_obj_t *eyes_create_radar_badge(lv_obj_t *parent, lv_obj_t **out_arc1, lv_obj_t **out_arc2)
+{
+    lv_obj_t *badge = lv_obj_create(parent);
+    lv_obj_set_size(badge, 18, 14);
+    lv_obj_set_style_bg_opa(badge, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(badge, 0, 0);
+    lv_obj_set_style_pad_all(badge, 0, 0);
+    lv_obj_set_scrollable(badge, false);
+    lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, -3, 1);
+
+    /* Punto base de la antena */
+    lv_obj_t *dot = lv_obj_create(badge);
+    lv_obj_set_size(dot, 4, 4);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(dot, 0, 0);
+    lv_obj_align(dot, LV_ALIGN_LEFT_MID, 1, 0);
+
+    /* Onda interna (arco 1) */
+    lv_obj_t *arc1 = lv_arc_create(badge);
+    lv_obj_set_size(arc1, 10, 10);
+    lv_arc_set_bg_angles(arc1, 315, 45);
+    lv_arc_set_angles(arc1, 315, 45);
+    lv_obj_remove_style(arc1, NULL, LV_PART_KNOB);
+    lv_obj_set_style_arc_width(arc1, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc1, lv_color_white(), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(arc1, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_align(arc1, LV_ALIGN_LEFT_MID, 0, 0);
+
+    /* Onda externa (arco 2) */
+    lv_obj_t *arc2 = lv_arc_create(badge);
+    lv_obj_set_size(arc2, 16, 14);
+    lv_arc_set_bg_angles(arc2, 315, 45);
+    lv_arc_set_angles(arc2, 315, 45);
+    lv_obj_remove_style(arc2, NULL, LV_PART_KNOB);
+    lv_obj_set_style_arc_width(arc2, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc2, lv_color_white(), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(arc2, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_align(arc2, LV_ALIGN_LEFT_MID, 0, 0);
+
+    lv_obj_set_hidden(badge, true);
+    *out_arc1 = arc1;
+    *out_arc2 = arc2;
+    return badge;
+}

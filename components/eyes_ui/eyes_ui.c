@@ -2,6 +2,8 @@
 #include "eyes_encounter_anims.h"
 #include "display.h"
 #include "esp_log.h"
+#include "robot_network.h"
+#include "robot_settings_nvs.h"
 
 static const char *TAG = "EYES_UI";
 
@@ -31,6 +33,13 @@ static lv_obj_t *star_l = NULL;
 static lv_obj_t *star_r = NULL;
 
 static eyes_state_t current_state = EYES_STATE_NEUTRAL;
+
+/* Variables para crear el icono de escaneo*/
+static lv_obj_t *radar_badge = NULL;
+static lv_obj_t *radar_arc1 = NULL;
+static lv_obj_t *radar_arc2 = NULL;
+static lv_timer_t *radar_badge_timer = NULL;
+static uint8_t radar_anim_step = 0;
 
 /* ============================================================
  * Callbacks de animación base
@@ -458,6 +467,40 @@ static lv_obj_t *create_heart_eye(int offset_x)
     return cont;
 }
 
+/**
+ * @brief Actualiza cada 450 ms el ícono de escaneo de la franja amarilla superior.
+ */
+static void radar_badge_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!radar_badge)
+        return;
+
+    /* Ocultar si el Modo Encuentro está apagado */
+    if (!robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER) || !robot_network_is_enabled())
+    {
+        lv_obj_set_hidden(radar_badge, true);
+        radar_anim_step = 0;
+        return;
+    }
+
+    lv_obj_set_hidden(radar_badge, false);
+
+    /* Si ya detectó un compañero (>= -86 dBm), deja ambas ondas fijas */
+    if (robot_network_get_best_rssi() >= -86)
+    {
+        lv_obj_set_hidden(radar_arc1, false);
+        lv_obj_set_hidden(radar_arc2, false);
+        return;
+    }
+
+    /* Mientras escanea en solitario, anima las ondas expansivas (0 -> 1 -> 2) */
+    radar_anim_step = (radar_anim_step + 1) % 3;
+    lv_obj_set_hidden(radar_arc1, radar_anim_step < 1);
+    lv_obj_set_hidden(radar_arc2, radar_anim_step < 2);
+}
+
+
 /* ============================================================
  * API pública
  * ============================================================ */
@@ -475,6 +518,11 @@ void eyes_ui_create(void)
     heart_r = create_heart_eye(EYE_OFFSET_X);
     star_l = eyes_create_star_eye(scr_eyes, -EYE_OFFSET_X);
     star_r = eyes_create_star_eye(scr_eyes, EYE_OFFSET_X);
+
+    //Creando e inicializando el icono de radar
+    radar_badge = eyes_create_radar_badge(scr_eyes, &radar_arc1, &radar_arc2);
+    radar_badge_timer = lv_timer_create(radar_badge_timer_cb, 450, NULL);
+
 
     start_state_anims(current_state);
     display_unlock();
