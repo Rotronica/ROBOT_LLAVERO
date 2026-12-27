@@ -5,5 +5,7 @@ idf_component_register(SRCS "app_fsm.c"
                                 menu_ui
                                 option_music_ui
                                 option_settings_ui
+                                option_portal_ui
                                 splash_ui
-                                robot_audio)
+                                robot_audio
+                                web_portal)

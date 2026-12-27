@@ -147,6 +147,40 @@ La selección debe ajustarse según el controlador de pantalla utilizado.
 
 ---
 
+## 💻 Consola de Desarrollador (`dev_console`)
+
+Ignacio incluye una terminal de comandos inspirada en **Source Engine (Valve)** accesible desde la pestaña **`Consola Dev (~)`** del Portal Web (`http://192.168.4.1` al conectarse a la red `IGNACIO-SETUP`).
+
+### Reglas de Sintaxis
+* **Comandos sin argumentos:** se escriben en minúsculas y `snake_case` (ej. `status`).
+* **Argumentos numéricos:** separados por un espacio (ej. `band_rssi -57`, `sfx 2`).
+* **Argumentos de texto:** separados por un espacio y encerrados entre **comillas dobles** (ej. `eyes "happy"`).
+
+---
+
+### 1. Comandos Básicos (Visibles en `help`)
+
+| Comando | Sintaxis / Ejemplo | Descripción |
+| :--- | :--- | :--- |
+| **`help`** | `help` | Muestra la lista de comandos básicos disponibles en la terminal. |
+| **`status`** | `status` | Muestra la memoria RAM libre y mínima histórica (`bytes`), la hora interna del sistema, el umbral `band_rssi` y el brillo OLED configurado. |
+| **`eyes`** | `eyes "happy"`<br>`eyes "party"` | Fuerza al instante una expresión facial en la pantalla OLED. Valores válidos: `"neutral"`, `"happy"`, `"sad"`, `"angry"`, `"love"`, `"dizzy"`, `"sleep"`, `"curious"`, `"radar"`, `"alert"`, `"excited"`, `"party"` (o índices `"0"` a `"11"`). |
+| **`portal_ui`** | `portal_ui` | Restaura la pantalla OLED a la interfaz del Portal Web tras probar expresiones con `eyes`. |
+| **`clear` / `cls`** | `clear` o `cls` | Limpia el historial visual de la consola en el navegador. |
+
+---
+
+### 2. Comandos Avanzados (Calibración y Diagnóstico)
+
+| Comando | Sintaxis / Ejemplo | Rango / Función |
+| :--- | :--- | :--- |
+| **`sfx`** | `sfx 2` | Reproduce directamente uno de los efectos sonoros del buzzer (`0` a `9`). |
+| **`band_rssi`** | `band_rssi -57` | Calibra y guarda en memoria NVS (`portal_cfg`) el umbral RSSI para entrar en Banda de Carnaval (`-75` a `-40` dBm).<br>• `-50 dBm` ≈ 15 cm<br>• `-57 dBm` ≈ 30 cm *(por defecto)*<br>• `-63 dBm` ≈ 60 cm |
+| **`oled_bright`** | `oled_bright 80` | Guarda en NVS el porcentaje de brillo/contraste de la pantalla OLED (`10` a `100`%). |
+| **`nvs_dump`** | `nvs_dump` | Imprime todas las variables almacenadas actualmente en `portal_cfg` (`nickname`, `wifi_ssid`, tiempos de enfoque `focus/brk`, aviso `eye20`, y horarios `sleep`/`wake`). |
+| **`sys_reboot`** | `sys_reboot` | Reinicia por software el microcontrolador ESP32-C3 de forma limpia. |
+
+
 ## 🗺️ Roadmap (Próximas versiones)
 
 - [ ] **v0.2.0:** Finalizar pantalla de Configuración y persistencia en NVS.

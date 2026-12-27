@@ -10,7 +10,8 @@
 #pragma once
 #include "eyes_anim_common.h"
 
-/** @brief Crea la etiqueta "z Z" flotante en la franja amarilla superior la primera vez que duerme. */
+/** @brief Crea la etiqueta "z z" 100% dentro del área azul superior izquierda (`y = 18..29`),
+ *         lejos de la franja amarilla (`y < 16`) y lejos de la antena de radar (`x > 106`). */
 static inline void org_sleep_ensure_zzz(void)
 {
     lv_obj_t *parent = lv_obj_get_parent(org_eye_l);
@@ -18,11 +19,12 @@ static inline void org_sleep_ensure_zzz(void)
         return;
 
     org_zzz_label = lv_label_create(parent);
-    lv_label_set_text(org_zzz_label, "z Z");
+    lv_label_set_text(org_zzz_label, "z z");
     lv_obj_set_style_text_color(org_zzz_label, lv_color_white(), 0);
-    lv_obj_set_pos(org_zzz_label, 96, 3);
+    lv_obj_set_pos(org_zzz_label, 14, 21);
     lv_obj_set_hidden(org_zzz_label, true);
 }
+
 
 static inline void org_play_sleep_variant(uint8_t variant, uint32_t *next_ms)
 {
@@ -52,21 +54,23 @@ static inline void org_play_sleep_variant(uint8_t variant, uint32_t *next_ms)
         lv_anim_set_delay(&br_r, 150);
         lv_anim_start(&br_r);
 
-        if (org_zzz_label)
+                if (org_zzz_label)
         {
             lv_label_set_text(org_zzz_label, "z");
             lv_obj_set_hidden(org_zzz_label, false);
-            lv_obj_set_pos(org_zzz_label, 98, 6);
+            lv_obj_set_pos(org_zzz_label, 18, 23);
 
             lv_anim_t zf;
             lv_anim_init(&zf);
             lv_anim_set_var(&zf, org_zzz_label);
             lv_anim_set_exec_cb(&zf, org_anim_raw_y_cb);
-            lv_anim_set_values(&zf, 6, 0);
+            /* Rango 100% dentro del área azul (y = 24 -> 18, nunca cruza y = 16) */
+            lv_anim_set_values(&zf, 24, 18);
             lv_anim_set_duration(&zf, 1300);
             lv_anim_set_playback_duration(&zf, 1300);
             lv_anim_start(&zf);
         }
+
 
         *next_ms = TIME_SLEEP_GESTURE_MS;
         break;
@@ -103,15 +107,16 @@ static inline void org_play_sleep_variant(uint8_t variant, uint32_t *next_ms)
 
         if (org_zzz_label)
         {
-            lv_label_set_text(org_zzz_label, "z Z");
+            lv_label_set_text(org_zzz_label, "z z");
             lv_obj_set_hidden(org_zzz_label, false);
-            lv_obj_set_pos(org_zzz_label, 92, 6);
+            lv_obj_set_pos(org_zzz_label, 14, 23);
 
             lv_anim_t zf;
             lv_anim_init(&zf);
             lv_anim_set_var(&zf, org_zzz_label);
             lv_anim_set_exec_cb(&zf, org_anim_raw_y_cb);
-            lv_anim_set_values(&zf, 6, 0);
+            /* Rango 100% dentro del área azul (y = 24 -> 17, margen libre arriba de ojos --) */
+            lv_anim_set_values(&zf, 24, 17);
             lv_anim_set_duration(&zf, 1450);
             lv_anim_set_playback_duration(&zf, 1450);
             lv_anim_start(&zf);

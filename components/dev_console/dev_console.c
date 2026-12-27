@@ -1,0 +1,357 @@
+/**
+ * @file dev_console.c
+ * @brief Implementación extensible de la Consola de Desarrollador estilo Valve (Source Engine).
+ *
+ * SINTAXIS ESTÁNDAR DE COMANDOS:
+ * - Sin argumentos:            `status`, `help`, `portal_ui`, `nvs_dump`, `sys_reboot`
+ * - Argumento numérico:        `band_rssi -57`, `sfx 2`, `oled_bright 80`
+ * - Argumento de texto:        `eyes "happy"`, `title_song "Viva mi San Jose"`
+ *
+ * ARQUITECTURA DESACOPLADA:
+ * - Este módulo NO incluye `web_portal.h` para evitar dependencias circulares entre componentes;
+ *   accede directamente al espacio NVS `"portal_cfg"` mediante `dev_read_portal_nvs()`.
+ * - Puede invocarse desde el endpoint HTTP `POST /api/cmd` o desde cualquier terminal UART.
+ *
+ * GUÍA PARA AGREGAR NUEVOS COMANDOS EN 2 PASOS (SIN TOCAR HTML NI HTTP):
+ *   1. Implementa una función estática con la firma:
+ *      `static void cmd_mi_comando(const char *arg, char *out, size_t out_size)`
+ *   2. Registra una nueva fila en la tabla `dev_commands[]`:
+ *      - `has_arg = false`: comando exacto sin parámetros (`arg = ""`).
+ *      - `has_arg = true, is_string_arg = false`: recibe un número separado por espacio (`band_rssi -57`).
+ *      - `has_arg = true, is_string_arg = true`: exige y extrae el texto entre comillas (`eyes "happy"`).
+ *      - `show_in_help = true`: visible en `help` | `false`: comando avanzado documentado en GitHub.
+ */
+
+#include "dev_console.h"
+#include "option_portal_ui.h"
+#include "eyes_ui.h"
+#include "robot_audio.h"
+#include "esp_system.h"
+#include "nvs.h"
+
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <ctype.h>
+#include <time.h>
+
+/** @brief Namespace NVS compartido con el Portal Web para lectura/calibración directa. */
+#define DEV_NVS_PORTAL_NS "portal_cfg"
+
+/** @brief Firma estándar de cualquier función manejadora de comando de consola. */
+typedef void (*dev_cmd_fn_t)(const char *arg, char *out, size_t out_size);
+
+/** @brief Descriptor de un comando registrado en la tabla de despacho `dev_commands[]`. */
+typedef struct
+{
+    const char *name;     /**< Nombre en snake_case (ej. `"band_rssi"`, `"eyes"`, `"status"`) */
+    bool has_arg;         /**< `true` si requiere un argumento separado por un espacio */
+    bool is_string_arg;   /**< `true` si el argumento debe ir entre comillas dobles (`"..."`) */
+    bool show_in_help;    /**< `true` para mostrarlo en `help`; `false` para comandos avanzados */
+    const char *help_txt; /**< Descripción breve mostrada en la salida de `help` */
+    dev_cmd_fn_t handler; /**< Puntero a la función que ejecuta la acción */
+} dev_cmd_entry_t;
+
+/* Declaración anticipada para que `cmd_help` pueda recorrer la tabla maestra */
+static const dev_cmd_entry_t dev_commands[];
+static const size_t dev_commands_count;
+
+/* ============================================================================
+ * HELPERS INTERNOS DE LECTURA NVS
+ * ============================================================================ */
+
+/**
+ * @brief Lee de forma segura los parámetros guardados en `portal_cfg` desde NVS,
+ *        aplicando valores por defecto si alguna clave aún no ha sido creada.
+ */
+static void dev_read_portal_nvs(char *nick, size_t nick_len, char *ssid, size_t ssid_len,
+                                uint16_t *focus, uint16_t *brk, uint16_t *eye20,
+                                uint16_t *sleep_m, uint16_t *wake_m, int8_t *rssi, uint16_t *bright)
+{
+    if (nick && nick_len > 0) nick[0] = '\0';
+    if (ssid && ssid_len > 0) ssid[0] = '\0';
+    if (focus)   *focus   = 25;
+    if (brk)     *brk     = 5;
+    if (eye20)   *eye20   = 1;
+    if (sleep_m) *sleep_m = 22 * 60 + 30;
+    if (wake_m)  *wake_m  = 7 * 60;
+    if (rssi)    *rssi    = -57;
+    if (bright)  *bright  = 80;
+
+    nvs_handle_t h;
+    if (nvs_open(DEV_NVS_PORTAL_NS, NVS_READONLY, &h) != ESP_OK)
+        return;
+
+    if (nick)    nvs_get_str(h, "nickname", nick, &nick_len);
+    if (ssid)    nvs_get_str(h, "wifi_ssid", ssid, &ssid_len);
+    if (focus)   nvs_get_u16(h, "focus_min", focus);
+    if (brk)     nvs_get_u16(h, "break_min", brk);
+    if (eye20)   nvs_get_u16(h, "eye_brk20", eye20);
+    if (sleep_m) nvs_get_u16(h, "sleep_min", sleep_m);
+    if (wake_m)  nvs_get_u16(h, "wake_min", wake_m);
+    if (rssi)    nvs_get_i8(h, "band_rssi", rssi);
+    if (bright)  nvs_get_u16(h, "oled_bri", bright);
+
+    nvs_close(h);
+}
+
+/* ============================================================================
+ * MANEJADORES DE COMANDOS REGISTRADOS
+ * ============================================================================ */
+
+/** @brief Comando `help`: lista los comandos básicos marcados con `show_in_help = true`. */
+static void cmd_help(const char *arg, char *out, size_t out_size)
+{
+    (void)arg;
+    size_t pos = (size_t)snprintf(out, out_size, "Comandos basicos:\n");
+
+    for (size_t i = 0; i < dev_commands_count && pos + 1 < out_size; i++)
+    {
+        if (!dev_commands[i].show_in_help)
+            continue;
+        pos += (size_t)snprintf(out + pos, out_size - pos, "  %-11s -> %s\n",
+                                dev_commands[i].name, dev_commands[i].help_txt);
+    }
+
+    snprintf(out + pos, out_size - pos,
+             "Comandos avanzados (sfx, band_rssi, oled_bright, nvs_dump, sys_reboot)\n"
+             "disponibles en el GitHub oficial del proyecto Ignacio.");
+}
+
+/** @brief Comando `status`: muestra RAM libre, hora del sistema, umbral RSSI y brillo OLED. */
+static void cmd_status(const char *arg, char *out, size_t out_size)
+{
+    (void)arg;
+    time_t now = time(NULL);
+    struct tm ti;
+    localtime_r(&now, &ti);
+
+    int8_t rssi = -57;
+    uint16_t bright = 80;
+    dev_read_portal_nvs(NULL, 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, &rssi, &bright);
+
+    snprintf(out, out_size,
+             "RAM libre: %lu B | Minima: %lu B\n"
+             "Hora sistema: %02d:%02d:%02d | RSSI banda: %d dBm | Brillo: %u%%",
+             (unsigned long)esp_get_free_heap_size(),
+             (unsigned long)esp_get_minimum_free_heap_size(),
+             ti.tm_hour, ti.tm_min, ti.tm_sec,
+             (int)rssi, (unsigned)bright);
+}
+
+/** @brief Comando `eyes "<nombre>"`: fuerza una expresión en la OLED al instante. */
+static void cmd_eyes(const char *arg, char *out, size_t out_size)
+{
+    int st = -1;
+    if (isdigit((unsigned char)arg[0]))
+        st = atoi(arg);
+    else if (strcmp(arg, "neutral") == 0) st = EYES_STATE_NEUTRAL;
+    else if (strcmp(arg, "happy") == 0)   st = EYES_STATE_HAPPY;
+    else if (strcmp(arg, "sad") == 0)     st = EYES_STATE_SAD;
+    else if (strcmp(arg, "angry") == 0)   st = EYES_STATE_ANGRY;
+    else if (strcmp(arg, "love") == 0)    st = EYES_STATE_LOVE;
+    else if (strcmp(arg, "dizzy") == 0)   st = EYES_STATE_DIZZY;
+    else if (strcmp(arg, "sleep") == 0)   st = EYES_STATE_SLEEP;
+    else if (strcmp(arg, "curious") == 0) st = EYES_STATE_CURIOUS;
+    else if (strcmp(arg, "radar") == 0)   st = EYES_STATE_RADAR;
+    else if (strcmp(arg, "alert") == 0)   st = EYES_STATE_ALERT;
+    else if (strcmp(arg, "excited") == 0) st = EYES_STATE_EXCITED;
+    else if (strcmp(arg, "party") == 0)   st = EYES_STATE_PARTY;
+
+    if (st >= 0 && st < EYES_STATE_COUNT)
+    {
+        eyes_ui_show();
+        eyes_ui_set_state((eyes_state_t)st);
+        snprintf(out, out_size, "OLED -> eyes_ui_set_state(%d) OK.", st);
+    }
+    else
+    {
+        snprintf(out, out_size, "Expresion \"%s\" no reconocida.", arg);
+    }
+}
+
+/** @brief Comando `portal_ui`: vuelve a mostrar la pantalla del Portal Web en la OLED. */
+static void cmd_portal_ui(const char *arg, char *out, size_t out_size)
+{
+    (void)arg;
+    option_portal_ui_show();
+    snprintf(out, out_size, "OLED restaurada a pantalla Portal Web.");
+}
+
+/** @brief Comando avanzado `sfx <0..9>`: reproduce un efecto sonoro en el buzzer. */
+static void cmd_sfx(const char *arg, char *out, size_t out_size)
+{
+    int id = atoi(arg);
+    if (id >= 0 && id < 10)
+    {
+        robot_audio_play_effect((audio_effect_t)id);
+        snprintf(out, out_size, "Buzzer -> Efecto %d reproducido.", id);
+    }
+    else
+    {
+        snprintf(out, out_size, "Rango permitido: sfx 0 .. sfx 9.");
+    }
+}
+
+/** @brief Comando avanzado `band_rssi <-75..-40>`: calibra y guarda en NVS el radio de banda. */
+static void cmd_band_rssi(const char *arg, char *out, size_t out_size)
+{
+    int r = atoi(arg);
+    if (r >= -75 && r <= -40)
+    {
+        nvs_handle_t h;
+        if (nvs_open(DEV_NVS_PORTAL_NS, NVS_READWRITE, &h) == ESP_OK)
+        {
+            nvs_set_i8(h, "band_rssi", (int8_t)r);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+        snprintf(out, out_size, "NVS -> band_rssi = %d dBm.", r);
+    }
+    else
+    {
+        snprintf(out, out_size, "Rango permitido: band_rssi -75 a band_rssi -40.");
+    }
+}
+
+/** @brief Comando avanzado `oled_bright <10..100>`: guarda el brillo OLED en NVS. */
+static void cmd_oled_bright(const char *arg, char *out, size_t out_size)
+{
+    int b = atoi(arg);
+    if (b >= 10 && b <= 100)
+    {
+        nvs_handle_t h;
+        if (nvs_open(DEV_NVS_PORTAL_NS, NVS_READWRITE, &h) == ESP_OK)
+        {
+            nvs_set_u16(h, "oled_bri", (uint16_t)b);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+        snprintf(out, out_size, "NVS -> oled_bright = %d%%.", b);
+    }
+    else
+    {
+        snprintf(out, out_size, "Rango permitido: oled_bright 10 a oled_bright 100.");
+    }
+}
+
+/** @brief Comando avanzado `nvs_dump`: inspecciona todas las claves guardadas en `portal_cfg`. */
+static void cmd_nvs_dump(const char *arg, char *out, size_t out_size)
+{
+    (void)arg;
+    char nick[13] = "";
+    char ssid[33] = "";
+    uint16_t focus = 25, brk = 5, eye20 = 1, sm = 1350, wm = 420;
+
+    dev_read_portal_nvs(nick, sizeof(nick), ssid, sizeof(ssid),
+                        &focus, &brk, &eye20, &sm, &wm, NULL, NULL);
+
+    snprintf(out, out_size,
+             "nick=\"%s\" | ssid=\"%s\"\n"
+             "focus=%u/%um (eye20=%u) | sleep=%02u:%02u | wake=%02u:%02u",
+             nick[0] ? nick : "(ninguno)",
+             ssid[0] ? ssid : "(sin wifi)",
+             focus, brk, eye20,
+             sm / 60, sm % 60, wm / 60, wm % 60);
+}
+
+/** @brief Comando avanzado `sys_reboot`: reinicia el microcontrolador ESP32-C3. */
+static void cmd_sys_reboot(const char *arg, char *out, size_t out_size)
+{
+    (void)arg;
+    snprintf(out, out_size, "Reiniciando ESP32-C3...");
+    esp_restart();
+}
+
+/* ============================================================================
+ * TABLA MAESTRA DE COMANDOS REGISTRADOS
+ * ============================================================================ */
+static const dev_cmd_entry_t dev_commands[] = {
+    /* Comandos públicos (visibles en `help`) */
+    {"help",        false, false, true,  "Muestra esta ayuda basica",                   cmd_help},
+    {"status",      false, false, true,  "Diagnostico de RAM, reloj y ajustes",         cmd_status},
+    {"eyes",        true,  true,  true,  "Prueba expresion (ej. eyes \"happy\")",       cmd_eyes},
+    {"portal_ui",   false, false, true,  "Vuelve a mostrar la pantalla Portal Web",     cmd_portal_ui},
+
+    /* Comandos avanzados / ocultos (documentados en GitHub) */
+    {"sfx",         true,  false, false, "Reproduce efecto sonoro (ej. sfx 2)",         cmd_sfx},
+    {"band_rssi",   true,  false, false, "Calibra radio de banda (ej. band_rssi -57)",  cmd_band_rssi},
+    {"oled_bright", true,  false, false, "Ajusta brillo OLED (ej. oled_bright 80)",     cmd_oled_bright},
+    {"nvs_dump",    false, false, false, "Muestra variables NVS de portal_cfg",         cmd_nvs_dump},
+    {"sys_reboot",  false, false, false, "Reinicia el ESP32-C3",                        cmd_sys_reboot}
+};
+
+static const size_t dev_commands_count = sizeof(dev_commands) / sizeof(dev_commands[0]);
+
+/* ============================================================================
+ * API PÚBLICA
+ * ============================================================================ */
+
+void dev_console_exec(const char *raw_cmd, char *out, size_t out_size)
+{
+    char cmd[128];
+    strncpy(cmd, raw_cmd, sizeof(cmd) - 1);
+    cmd[sizeof(cmd) - 1] = '\0';
+
+    /* Limpiar espacios en blanco al inicio y al final */
+    char *start = cmd;
+    while (*start && isspace((unsigned char)*start))
+        start++;
+    size_t len = strlen(start);
+    while (len > 0 && isspace((unsigned char)start[len - 1]))
+        start[--len] = '\0';
+
+    if (len == 0)
+    {
+        snprintf(out, out_size, "Escribe 'help' para ver comandos basicos.");
+        return;
+    }
+
+    /* Separar comando (`start`) del argumento (`arg`) tras el primer espacio */
+    char *arg = "";
+    char *space = strchr(start, ' ');
+    if (space)
+    {
+        *space = '\0';
+        arg = space + 1;
+        while (*arg && isspace((unsigned char)*arg))
+            arg++;
+    }
+
+    /* Buscar coincidencia en la tabla `dev_commands[]` */
+    for (size_t i = 0; i < dev_commands_count; i++)
+    {
+        if (strcmp(start, dev_commands[i].name) == 0)
+        {
+            if (dev_commands[i].has_arg && arg[0] == '\0')
+            {
+                snprintf(out, out_size,
+                         dev_commands[i].is_string_arg
+                             ? "Falta argumento. Uso: %s \"texto\""
+                             : "Falta argumento. Uso: %s <numero>",
+                         dev_commands[i].name);
+                return;
+            }
+
+            /* Si el argumento es de tipo texto, validar y extraer comillas dobles ("...") */
+            if (dev_commands[i].is_string_arg)
+            {
+                size_t alen = strlen(arg);
+                if (alen < 2 || arg[0] != '"' || arg[alen - 1] != '"')
+                {
+                    snprintf(out, out_size,
+                             "Sintaxis invalida. Encierra el texto en comillas: %s \"%s\"",
+                             dev_commands[i].name, arg);
+                    return;
+                }
+                arg[alen - 1] = '\0';
+                arg++;
+            }
+
+            dev_commands[i].handler(arg, out, out_size);
+            return;
+        }
+    }
+
+    snprintf(out, out_size, "Comando desconocido: '%s'. Escribe 'help'.", start);
+}
