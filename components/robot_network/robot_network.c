@@ -38,13 +38,49 @@ static const char *TAG = "ROBOT_NET";
 #define LOOP_RESTART_DELAY_MS 1200 /**< Pausa sincronizada entre vueltas al repetir la canción */
 
 /* ============================================================================
- * UMBRALES DE PROXIMIDAD CON HISTÉRESIS (dBm)
+ * UMBRALES DE PROXIMIDAD CON HISTÉRESIS EN TODAS LAS ZONAS (dBm)
  * ============================================================================ */
-#define RSSI_ENTER_FOUND -55 /**< Umbral para entrar a zona FOUND e iniciar música */
-#define RSSI_EXIT_FOUND -66  /**< Umbral de salida (histéresis de 11 dB para evitar cortes) */
-#define RSSI_NEAR_TH -66     /**< Límite zona NEAR */
-#define RSSI_MEDIUM_TH -76   /**< Límite zona MEDIUM */
-#define RSSI_FAR_TH -86      /**< Límite zona FAR */
+
+/* ============================================================================
+ * GUÍA DE CALIBRACIÓN DE UMBRALES DE PROXIMIDAD E HISTÉRESIS (dBm)
+ *
+ * 1. FÓRMULA APROXIMADA (ESP32-C3 con potencia TX = 44 / 11 dBm):
+ *    RSSI(d) ≈ -68 - 22 * log10(d_metros)
+ *    (Cada vez que duplicas la distancia, la señal cae ~6.5 dBm).
+ *
+ * 2. TABLA DE EQUIVALENCIA DISTANCIA <-> RSSI (para elegir tus umbrales):
+ *    - ~10 cm  (0.10 m)  ->  -48 dBm   |   - ~1.0 m  (100 cm) ->  -68 dBm
+ *    - ~20 cm  (0.20 m)  ->  -53 dBm   |   - ~2.0 m  (200 cm) ->  -75 dBm
+ *    - ~30 cm  (0.30 m)  ->  -57 dBm   |   - ~4.0 m  (400 cm) ->  -81 dBm
+ *    - ~50 cm  (0.50 m)  ->  -62 dBm   |   - ~8.0 m  (800 cm) ->  -88 dBm
+ *
+ * 3. REGLAS DE ORO AL AJUSTAR A TU GUSTO:
+ *    a) Orden estricto (de más cerca a más lejos):
+ *       FOUND > NEAR > MEDIUM > FAR > SOLO
+ *    b) Histéresis (banda muerta contra rebotes de señal):
+ *       Mantén siempre `EXIT = ENTER - 4` (o `-5` dBm). Ejemplo: si subes
+ *       `RSSI_ENTER_FOUND` a `-52`, pon `RSSI_EXIT_FOUND` en `-56` o `-57`.
+ *    c) Separación entre zonas:
+ *       Deja al menos `4 a 5 dBm` entre el `EXIT` de una zona y el `ENTER`
+ *       de la siguiente para que no salten dos estados a la vez.
+ * ============================================================================ */
+
+/* Zona 4: BANDA / PARTY (~30 cm a la redonda del Guía) */
+#define RSSI_ENTER_FOUND -57  /**< Entra a tocar en banda (~30 cm) */
+#define RSSI_EXIT_FOUND -61   /**< Se calla al alejarse (~40 cm, histéresis 4 dB) */
+
+/* Zona 3: NEAR / EXCITED (~45 cm a ~85 cm) */
+#define RSSI_ENTER_NEAR -66   /**< Sube de MEDIUM a NEAR (~80 cm) */
+#define RSSI_EXIT_NEAR -71    /**< Baja de NEAR a MEDIUM (~1.2 m, histéresis 5 dB) */
+
+/* Zona 2: MEDIUM / ALERT (~1.2 m a ~2.5 m) */
+#define RSSI_ENTER_MEDIUM -76 /**< Sube de FAR a MEDIUM (~2.2 m) */
+#define RSSI_EXIT_MEDIUM -81  /**< Baja de MEDIUM a FAR (~3.8 m, histéresis 5 dB) */
+
+/* Zona 1: FAR / RADAR (~3.8 m a ~7.5 m; por debajo de -91 dBm vuelve a SOLO) */
+#define RSSI_ENTER_FAR -86    /**< Sube de SOLO a FAR (~6.5 m) */
+#define RSSI_EXIT_FAR -91     /**< Baja de FAR a SOLO (~10 m, histéresis 5 dB) */
+
 
 /* ============================================================================
  * ESTRUCTURAS DE DATOS
@@ -104,33 +140,64 @@ void robot_network_send_start_music(uint8_t song_index, uint32_t delay_ms);
  * ============================================================================ */
 
 /**
- * @brief Calcula la fase de proximidad aplicando histéresis en la zona FOUND.
+ * @brief Calcula la fase de proximidad aplicando histéresis de 5 a 10 dB en TODAS las fronteras
+ *        para evitar oscilaciones de pitidos y ojos cuando pasa una mano por delante.
+ * @param rssi Intensidad de señal filtrada del compañero más cercano (dBm).
+ * @param current Fase de proximidad actualmente activa.
+ * @return Nueva fase estabilizada (`proximity_phase_t`).
  */
 static proximity_phase_t compute_hysteresis_phase(int8_t rssi, proximity_phase_t current)
 {
     if (rssi <= -95)
         return PROXIMITY_PHASE_SOLO;
 
+    /* 1. Zona FOUND (Banda tocando) */
     if (current == PROXIMITY_PHASE_FOUND)
     {
         if (rssi >= RSSI_EXIT_FOUND)
             return PROXIMITY_PHASE_FOUND;
     }
-    else
+    else if (rssi >= RSSI_ENTER_FOUND)
     {
-        if (rssi >= RSSI_ENTER_FOUND)
-            return PROXIMITY_PHASE_FOUND;
+        return PROXIMITY_PHASE_FOUND;
     }
 
-    if (rssi >= RSSI_NEAR_TH)
+    /* 2. Zona NEAR (Muy cerca) */
+    if (current == PROXIMITY_PHASE_NEAR)
+    {
+        if (rssi >= RSSI_EXIT_NEAR)
+            return PROXIMITY_PHASE_NEAR;
+    }
+    else if (rssi >= RSSI_ENTER_NEAR)
+    {
         return PROXIMITY_PHASE_NEAR;
-    if (rssi >= RSSI_MEDIUM_TH)
+    }
+
+    /* 3. Zona MEDIUM (Distancia media) */
+    if (current == PROXIMITY_PHASE_MEDIUM)
+    {
+        if (rssi >= RSSI_EXIT_MEDIUM)
+            return PROXIMITY_PHASE_MEDIUM;
+    }
+    else if (rssi >= RSSI_ENTER_MEDIUM)
+    {
         return PROXIMITY_PHASE_MEDIUM;
-    if (rssi >= RSSI_FAR_TH)
+    }
+
+    /* 4. Zona FAR (Lejos) */
+    if (current == PROXIMITY_PHASE_FAR)
+    {
+        if (rssi >= RSSI_EXIT_FAR)
+            return PROXIMITY_PHASE_FAR;
+    }
+    else if (rssi >= RSSI_ENTER_FAR)
+    {
         return PROXIMITY_PHASE_FAR;
+    }
 
     return PROXIMITY_PHASE_SOLO;
 }
+
 
 /**
  * @brief Asigna el instrumento según el ranking de IDs activos (menor ID = Trompeta).
@@ -176,6 +243,15 @@ static void stop_band_immediately(const char *reason)
     if (music_stop_callback)
     {
         music_stop_callback();
+    }
+    /* Forzar salida inmediata de EYES_STATE_PARTY para evitar ojos congelados al separarse */
+    if (last_phase == PROXIMITY_PHASE_FOUND)
+    {
+        last_phase = PROXIMITY_PHASE_NEAR;
+        if (proximity_callback)
+        {
+            proximity_callback(PROXIMITY_PHASE_NEAR);
+        }
     }
 }
 
@@ -248,8 +324,10 @@ static uint8_t update_peers_and_count_found(uint8_t sender_id, uint8_t role, int
     {
         if (existing_slot != -1)
         {
+            /* Filtro EMA 75% historial + 25% nueva muestra (absorbe obstrucciones momentáneas) */
             peers[existing_slot].filtered_rssi =
-                (int8_t)(((int)peers[existing_slot].filtered_rssi + (int)raw_rssi) / 2);
+            (int8_t)(((int)peers[existing_slot].filtered_rssi * 3 + (int)raw_rssi) / 4);
+
             peers[existing_slot].role = role;
             peers[existing_slot].last_seen = now;
 
@@ -340,6 +418,13 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
 
     /* 2. Sincronizar fase visual con el Líder */
     proximity_phase_t phase = compute_hysteresis_phase(best_rssi, last_phase);
+    /* Si la banda se detuvo (`!song_playing`), jamás permitir que la cara siga en PARTY */
+    if (!song_playing && phase == PROXIMITY_PHASE_FOUND)
+    {
+        phase = PROXIMITY_PHASE_NEAR;
+    }
+
+    
     if (!am_i_band_leader() && pkt->sender_id < my_id && phase != PROXIMITY_PHASE_SOLO)
     {
         proximity_phase_t leader_p = (proximity_phase_t)pkt->leader_phase;
@@ -408,6 +493,12 @@ static void beacon_timer_cb(TimerHandle_t xTimer)
     }
 
     proximity_phase_t phase = compute_hysteresis_phase(best_rssi, last_phase);
+    /* Si la banda se detuvo (`!song_playing`), jamás permitir que la cara siga en PARTY */
+    if (!song_playing && phase == PROXIMITY_PHASE_FOUND)
+    {
+        phase = PROXIMITY_PHASE_NEAR;
+    }
+
     if (phase != last_phase)
     {
         last_phase = phase;

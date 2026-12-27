@@ -37,12 +37,12 @@ static const char *TAG = "ROBOT_LIFE";
 /* ============================================================================
  * CONSTANTES DE TIEMPO Y UMBRALES DE INTERACCIÓN
  * ============================================================================ */
-#define TIME_TO_SAD_MS 15000          /**< Tiempo sin caricias antes de ponerse triste (15 s) */
-#define TIME_TO_SLEEP_MS 15000        /**< Tiempo adicional en estado triste antes de dormirse (15 s) */
+#define TIME_TO_SAD_MS 60000          /**< Tiempo sin caricias antes de ponerse triste (60 s) */
+#define TIME_TO_SLEEP_MS 45000        /**< Tiempo adicional en estado triste antes de dormirse (15 s) */
 #define HAPPY_HOLD_MS 3000            /**< Duración de la expresión feliz tras una caricia (3 s) */
 #define ENCOUNTER_CARESS_HOLD_MS 1500 /**< Duración de corazones si se acaricia en encuentro sin tocar música */
 #define CARESS_LOVE_THRESHOLD 4       /**< Número de toques consecutivos para mostrar ojos de amor */
-#define CARESS_SLEEP_THRESHOLD 5      /**< Número de toques consecutivos para mandar a dormir manualmente */
+#define CARESS_SLEEP_THRESHOLD 7      /**< Número de toques consecutivos para mandar a dormir manualmente */
 #define WAKEUP_DEBOUNCE_MS 500        /**< Tiempo de bloqueo táctil tras despertar para evitar falsos toques */
 #define SLEEP_VISUAL_DELAY_MS 3000    /**< Tiempo mostrando ojos cerrados antes de apagar pantalla/sistema */
 
@@ -289,8 +289,18 @@ static void on_proximity_change(proximity_phase_t phase)
         ESP_LOGI(TAG, "Robots percibidos -> Tamagotchi pausado.");
     }
 
-    apply_encounter_eyes(phase, true);
+    /* Cooldown de 3.5 s para evitar pitidos repetitivos si la señal RSSI oscila */
+    static TickType_t last_beep_tick = 0;
+    TickType_t now = xTaskGetTickCount();
+    bool can_beep = ((now - last_beep_tick) >= pdMS_TO_TICKS(3500));
+    if (can_beep && phase != PROXIMITY_PHASE_FOUND)
+    {
+        last_beep_tick = now;
+    }
+
+    apply_encounter_eyes(phase, can_beep);
 }
+
 
 /**
  * @brief Invocado exactamente en el instante sincronizado para iniciar la música de banda.

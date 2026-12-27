@@ -1,4 +1,17 @@
+/**
+ * @file eyes_ui.c
+ * @brief Gestor principal de la pantalla OLED de ojos de Ignacio (128x64 bicolor).
+ *
+ * DISTRIBUCIÓN DE ZONAS EN PANTALLA:
+ * - Franja amarilla superior (`y = 0..15`): Aloja el indicador animado de radar ESP-NOW
+ *   (`radar_badge`, esquina superior derecha) y los cuernos de Diablito en `EYES_STATE_PARTY`.
+ * - Área azul inferior (`y = 16..63`): Aloja los ojos blancos recortados (`eye_l`, `eye_r`),
+ *   párpados (`lid_l`, `lid_r`), mejillas (`cheek_l`, `cheek_r`), corazones (`heart_l`, `heart_r`)
+ *   y los fuegos artificiales de Carnaval.
+ */
+
 #include "eyes_ui.h"
+#include "eyes_organic_anims.h"
 #include "eyes_encounter_anims.h"
 #include "display.h"
 #include "esp_log.h"
@@ -7,78 +20,51 @@
 
 static const char *TAG = "EYES_UI";
 
-/* ============================================================
- * Geometría de los ojos (centrada en zona azul: y = 16..63)
- * ============================================================ */
-#define EYE_W 26
-#define EYE_H 32
-#define EYE_RADIUS 8
-#define EYE_OFFSET_X 24
-#define EYE_OFFSET_Y 8
+/* ============================================================================
+ * GEOMETRÍA BASE DE PANTALLA (Centrada en zona azul: y = 16..63)
+ * ============================================================================ */
+#define EYE_W 26        /**< Ancho base de cada ojo en píxeles */
+#define EYE_H 32        /**< Alto base de cada ojo en píxeles */
+#define EYE_RADIUS 8    /**< Radio de redondeo de esquinas de los ojos */
+#define EYE_OFFSET_X 24 /**< Separación horizontal desde el centro de pantalla */
+#define EYE_OFFSET_Y 8  /**< Desplazamiento vertical hacia abajo para centrar en zona azul */
 
-#define LID_W (EYE_W + 14)
-#define LID_H 18
+#define LID_W (EYE_W + 14) /**< Ancho extra del párpado superior para permitir rotación sin huecos */
+#define LID_H 18           /**< Alto del párpado superior recortado */
 
-/* Objetos gráficos */
-static lv_obj_t *scr_eyes = NULL;
-static lv_obj_t *eye_l = NULL;
-static lv_obj_t *eye_r = NULL;
-static lv_obj_t *lid_l = NULL;
-static lv_obj_t *lid_r = NULL;
-static lv_obj_t *cheek_l = NULL;
-static lv_obj_t *cheek_r = NULL;
-static lv_obj_t *heart_l = NULL;
-static lv_obj_t *heart_r = NULL;
-static lv_obj_t *party_shades = NULL;
+/* Objetos gráficos principales */
+static lv_obj_t *scr_eyes = NULL;    /**< Pantalla raíz LVGL de ojos */
+static lv_obj_t *eye_l = NULL;       /**< Contenedor blanco del ojo izquierdo */
+static lv_obj_t *eye_r = NULL;       /**< Contenedor blanco del ojo derecho */
+static lv_obj_t *lid_l = NULL;       /**< Párpado superior negro del ojo izquierdo */
+static lv_obj_t *lid_r = NULL;       /**< Párpado superior negro del ojo derecho */
+static lv_obj_t *cheek_l = NULL;     /**< Mejilla inferior negra para formar sonrisas arqueadas */
+static lv_obj_t *cheek_r = NULL;     /**< Mejilla inferior negra del ojo derecho */
+static lv_obj_t *heart_l = NULL;     /**< Figura compuesta de corazón izquierdo (`EYES_STATE_LOVE`) */
+static lv_obj_t *heart_r = NULL;     /**< Figura compuesta de corazón derecho (`EYES_STATE_LOVE`) */
+static lv_obj_t *party_layer = NULL; /**< Capa festiva (cuernos en zona amarilla + pirotecnia en azul) */
 
+/* Indicador de radar en la franja amarilla superior */
+static lv_obj_t *radar_badge = NULL;        /**< Contenedor del ícono de antena (`18x14 px`) */
+static lv_obj_t *radar_arc1 = NULL;         /**< Primera onda concéntrica interna */
+static lv_obj_t *radar_arc2 = NULL;         /**< Segunda onda concéntrica externa */
+static lv_timer_t *radar_badge_timer = NULL; /**< Temporizador LVGL de animación de escaneo (450 ms) */
+static uint8_t radar_anim_step = 0;         /**< Paso actual de expansión de ondas (0..2) */
 
-static eyes_state_t current_state = EYES_STATE_NEUTRAL;
+static eyes_state_t current_state = EYES_STATE_NEUTRAL; /**< Estado emocional activo */
 
-/* Variables para crear el icono de escaneo*/
-static lv_obj_t *radar_badge = NULL;
-static lv_obj_t *radar_arc1 = NULL;
-static lv_obj_t *radar_arc2 = NULL;
-static lv_timer_t *radar_badge_timer = NULL;
-static uint8_t radar_anim_step = 0;
+/* ============================================================================
+ * REINICIO DE GEOMETRÍA Y DISPATCHER DE ESTADOS
+ * ============================================================================ */
 
-/* ============================================================
- * Callbacks de animación base
- * ============================================================ */
-static void anim_height_cb(void *var, int32_t v)
-{
-    lv_obj_set_height((lv_obj_t *)var, v);
-}
-
-static void anim_width_cb(void *var, int32_t v)
-{
-    lv_obj_set_width((lv_obj_t *)var, v);
-}
-
-static void anim_x_left_cb(void *var, int32_t v)
-{
-    lv_obj_set_x((lv_obj_t *)var, -EYE_OFFSET_X + v);
-}
-
-static void anim_x_right_cb(void *var, int32_t v)
-{
-    lv_obj_set_x((lv_obj_t *)var, EYE_OFFSET_X + v);
-}
-
-static void anim_y_cb(void *var, int32_t v)
-{
-    lv_obj_set_y((lv_obj_t *)var, EYE_OFFSET_Y + v);
-}
-
-static void anim_scale_cb(void *var, int32_t v)
-{
-    lv_obj_set_style_transform_scale((lv_obj_t *)var, v, 0);
-}
-
-/* ============================================================
- * Resetear geometría base antes de aplicar un nuevo estado
- * ============================================================ */
+/**
+ * @brief Detiene animaciones activas y restaura todos los widgets a su pose base neutra.
+ * @note Se ejecuta siempre antes de iniciar cualquier nuevo estado emocional.
+ */
 static void reset_eyes_geometry(void)
 {
+    eyes_organic_stop();
+
     lv_anim_del(eye_l, NULL);
     lv_anim_del(eye_r, NULL);
     lv_anim_del(lid_l, NULL);
@@ -87,15 +73,13 @@ static void reset_eyes_geometry(void)
     lv_anim_del(cheek_r, NULL);
     lv_anim_del(heart_l, NULL);
     lv_anim_del(heart_r, NULL);
-    lv_anim_del(party_shades, NULL);
+    lv_anim_del(party_layer, NULL);
 
-    /* Mostrar ojos blancos normales y ocultar corazones y estrellas */
     lv_obj_set_hidden(eye_l, false);
     lv_obj_set_hidden(eye_r, false);
     lv_obj_set_hidden(heart_l, true);
     lv_obj_set_hidden(heart_r, true);
-    lv_obj_set_hidden(party_shades, true);
-
+    lv_obj_set_hidden(party_layer, true);
 
     lv_obj_set_size(eye_l, EYE_W, EYE_H);
     lv_obj_set_size(eye_r, EYE_W, EYE_H);
@@ -104,274 +88,42 @@ static void reset_eyes_geometry(void)
     lv_obj_align(eye_l, LV_ALIGN_CENTER, -EYE_OFFSET_X, EYE_OFFSET_Y);
     lv_obj_align(eye_r, LV_ALIGN_CENTER, EYE_OFFSET_X, EYE_OFFSET_Y);
 
-    /* Esconder párpados superiores centrados fuera del área visible */
+    /* Oculta párpados superiores fuera del recorte visible */
     lv_obj_set_style_transform_rotation(lid_l, 0, 0);
     lv_obj_set_style_transform_rotation(lid_r, 0, 0);
     lv_obj_set_pos(lid_l, -(LID_W - EYE_W) / 2, -LID_H - 4);
     lv_obj_set_pos(lid_r, -(LID_W - EYE_W) / 2, -LID_H - 4);
 
-    /* Esconder párpados inferiores */
+    /* Oculta mejillas inferiores fuera del recorte visible */
     lv_obj_set_pos(cheek_l, -4, EYE_H + 4);
     lv_obj_set_pos(cheek_r, -4, EYE_H + 4);
 
-    // para detener el alternador cuando salga del estado PARTY:
-        if (enc_party_cycle_timer)
-        lv_timer_pause(enc_party_cycle_timer);
-
+    eyes_encounter_stop();
 }
 
-/* ============================================================
- * Animaciones individuales por emoción (Modo Mascota)
- * ============================================================ */
-
-static void start_neutral_anims(void)
-{
-    lv_anim_t blink;
-    lv_anim_init(&blink);
-    lv_anim_set_exec_cb(&blink, anim_height_cb);
-    lv_anim_set_values(&blink, EYE_H, 3);
-    lv_anim_set_duration(&blink, 110);
-    lv_anim_set_playback_duration(&blink, 110);
-    lv_anim_set_repeat_delay(&blink, 2800);
-    lv_anim_set_repeat_count(&blink, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_var(&blink, eye_l);
-    lv_anim_start(&blink);
-    lv_anim_set_var(&blink, eye_r);
-    lv_anim_start(&blink);
-
-    lv_anim_t look;
-    lv_anim_init(&look);
-    lv_anim_set_values(&look, -9, 9);
-    lv_anim_set_duration(&look, 1200);
-    lv_anim_set_playback_duration(&look, 1200);
-    lv_anim_set_repeat_delay(&look, 900);
-    lv_anim_set_path_cb(&look, lv_anim_path_ease_in_out);
-    lv_anim_set_repeat_count(&look, LV_ANIM_REPEAT_INFINITE);
-
-    lv_anim_set_var(&look, eye_l);
-    lv_anim_set_exec_cb(&look, anim_x_left_cb);
-    lv_anim_start(&look);
-
-    lv_anim_set_var(&look, eye_r);
-    lv_anim_set_exec_cb(&look, anim_x_right_cb);
-    lv_anim_start(&look);
-}
-
-static void start_happy_anims(void)
-{
-    lv_obj_set_style_radius(eye_l, EYE_W / 2, 0);
-    lv_obj_set_style_radius(eye_r, EYE_W / 2, 0);
-
-    lv_obj_set_pos(cheek_l, -4, 15);
-    lv_obj_set_pos(cheek_r, -4, 15);
-
-    lv_anim_t bounce;
-    lv_anim_init(&bounce);
-    lv_anim_set_exec_cb(&bounce, anim_y_cb);
-    lv_anim_set_values(&bounce, 2, -4);
-    lv_anim_set_duration(&bounce, 260);
-    lv_anim_set_playback_duration(&bounce, 260);
-    lv_anim_set_path_cb(&bounce, lv_anim_path_ease_in_out);
-    lv_anim_set_repeat_count(&bounce, LV_ANIM_REPEAT_INFINITE);
-
-    lv_anim_set_var(&bounce, eye_l);
-    lv_anim_start(&bounce);
-    lv_anim_set_var(&bounce, eye_r);
-    lv_anim_start(&bounce);
-}
-
-static void start_angry_anims(void)
-{
-    lv_obj_set_style_radius(eye_l, 5, 0);
-    lv_obj_set_style_radius(eye_r, 5, 0);
-
-    int center_x = -(LID_W - EYE_W) / 2;
-    lv_obj_set_pos(lid_l, center_x, -5);
-    lv_obj_set_style_transform_rotation(lid_l, 230, 0);
-
-    lv_obj_set_pos(lid_r, center_x, -5);
-    lv_obj_set_style_transform_rotation(lid_r, -230, 0);
-
-    lv_anim_t shake;
-    lv_anim_init(&shake);
-    lv_anim_set_values(&shake, -2, 2);
-    lv_anim_set_duration(&shake, 75);
-    lv_anim_set_playback_duration(&shake, 75);
-    lv_anim_set_repeat_count(&shake, LV_ANIM_REPEAT_INFINITE);
-
-    lv_anim_set_var(&shake, eye_l);
-    lv_anim_set_exec_cb(&shake, anim_x_left_cb);
-    lv_anim_start(&shake);
-
-    lv_anim_set_var(&shake, eye_r);
-    lv_anim_set_exec_cb(&shake, anim_x_right_cb);
-    lv_anim_start(&shake);
-}
-
-static void start_sad_anims(void)
-{
-    lv_obj_set_height(eye_l, 28);
-    lv_obj_set_height(eye_r, 28);
-
-    int center_x = -(LID_W - EYE_W) / 2;
-    lv_obj_set_pos(lid_l, center_x, -6);
-    lv_obj_set_style_transform_rotation(lid_l, -230, 0);
-
-    lv_obj_set_pos(lid_r, center_x, -6);
-    lv_obj_set_style_transform_rotation(lid_r, 230, 0);
-
-    lv_anim_t droop;
-    lv_anim_init(&droop);
-    lv_anim_set_exec_cb(&droop, anim_y_cb);
-    lv_anim_set_values(&droop, 0, 4);
-    lv_anim_set_duration(&droop, 1100);
-    lv_anim_set_playback_duration(&droop, 1100);
-    lv_anim_set_path_cb(&droop, lv_anim_path_ease_in_out);
-    lv_anim_set_repeat_count(&droop, LV_ANIM_REPEAT_INFINITE);
-
-    lv_anim_set_var(&droop, eye_l);
-    lv_anim_start(&droop);
-    lv_anim_set_var(&droop, eye_r);
-    lv_anim_start(&droop);
-}
-
-static void start_dizzy_anims(void)
-{
-    lv_obj_set_style_radius(eye_l, EYE_W / 2, 0);
-    lv_obj_set_style_radius(eye_r, EYE_W / 2, 0);
-
-    lv_anim_t pulse_l;
-    lv_anim_init(&pulse_l);
-    lv_anim_set_exec_cb(&pulse_l, anim_height_cb);
-    lv_anim_set_values(&pulse_l, 12, 32);
-    lv_anim_set_duration(&pulse_l, 320);
-    lv_anim_set_playback_duration(&pulse_l, 320);
-    lv_anim_set_repeat_count(&pulse_l, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_var(&pulse_l, eye_l);
-    lv_anim_start(&pulse_l);
-
-    lv_anim_t pulse_r;
-    lv_anim_init(&pulse_r);
-    lv_anim_set_exec_cb(&pulse_r, anim_height_cb);
-    lv_anim_set_values(&pulse_r, 32, 12);
-    lv_anim_set_duration(&pulse_r, 320);
-    lv_anim_set_playback_duration(&pulse_r, 320);
-    lv_anim_set_repeat_count(&pulse_r, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_var(&pulse_r, eye_r);
-    lv_anim_start(&pulse_r);
-
-    lv_anim_t sway;
-    lv_anim_init(&sway);
-    lv_anim_set_values(&sway, -6, 6);
-    lv_anim_set_duration(&sway, 250);
-    lv_anim_set_playback_duration(&sway, 250);
-    lv_anim_set_repeat_count(&sway, LV_ANIM_REPEAT_INFINITE);
-
-    lv_anim_set_var(&sway, eye_l);
-    lv_anim_set_exec_cb(&sway, anim_x_left_cb);
-    lv_anim_start(&sway);
-
-    lv_anim_set_var(&sway, eye_r);
-    lv_anim_set_exec_cb(&sway, anim_x_right_cb);
-    lv_anim_start(&sway);
-}
-
-static void start_sleep_anims(void)
-{
-    lv_obj_set_style_radius(eye_l, 3, 0);
-    lv_obj_set_style_radius(eye_r, 3, 0);
-    lv_obj_set_height(eye_l, 4);
-    lv_obj_set_height(eye_r, 4);
-
-    lv_anim_t breathe;
-    lv_anim_init(&breathe);
-    lv_anim_set_exec_cb(&breathe, anim_width_cb);
-    lv_anim_set_values(&breathe, 20, 28);
-    lv_anim_set_duration(&breathe, 1500);
-    lv_anim_set_playback_duration(&breathe, 1500);
-    lv_anim_set_path_cb(&breathe, lv_anim_path_ease_in_out);
-    lv_anim_set_repeat_count(&breathe, LV_ANIM_REPEAT_INFINITE);
-
-    lv_anim_set_var(&breathe, eye_l);
-    lv_anim_start(&breathe);
-    lv_anim_set_var(&breathe, eye_r);
-    lv_anim_start(&breathe);
-}
-
-static void start_love_anims(void)
-{
-    lv_obj_set_hidden(eye_l, true);
-    lv_obj_set_hidden(eye_r, true);
-    lv_obj_set_hidden(heart_l, false);
-    lv_obj_set_hidden(heart_r, false);
-
-    lv_anim_t beat;
-    lv_anim_init(&beat);
-    lv_anim_set_exec_cb(&beat, anim_scale_cb);
-    lv_anim_set_values(&beat, 230, 295);
-    lv_anim_set_duration(&beat, 220);
-    lv_anim_set_playback_duration(&beat, 220);
-    lv_anim_set_repeat_delay(&beat, 350);
-    lv_anim_set_path_cb(&beat, lv_anim_path_ease_out);
-    lv_anim_set_repeat_count(&beat, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_var(&beat, heart_l);
-    lv_anim_start(&beat);
-    lv_anim_set_var(&beat, heart_r);
-    lv_anim_start(&beat);
-}
-
-static void start_curious_anims(void)
-{
-    lv_obj_set_height(eye_l, EYE_H);
-    lv_obj_set_height(eye_r, EYE_H);
-
-    lv_anim_t scan;
-    lv_anim_init(&scan);
-    lv_anim_set_values(&scan, -8, 8);
-    lv_anim_set_duration(&scan, 1600);
-    lv_anim_set_playback_duration(&scan, 1600);
-    lv_anim_set_path_cb(&scan, lv_anim_path_ease_in_out);
-    lv_anim_set_repeat_count(&scan, LV_ANIM_REPEAT_INFINITE);
-
-    lv_anim_set_var(&scan, eye_l);
-    lv_anim_set_exec_cb(&scan, anim_x_left_cb);
-    lv_anim_start(&scan);
-
-    lv_anim_set_var(&scan, eye_r);
-    lv_anim_set_exec_cb(&scan, anim_x_right_cb);
-    lv_anim_start(&scan);
-}
-
+/**
+ * @brief Enruta el estado solicitado hacia el motor orgánico o hacia las animaciones de encuentro.
+ * @param state Estado emocional o de proximidad a activar.
+ */
 static void start_state_anims(eyes_state_t state)
 {
     reset_eyes_geometry();
+
     switch (state)
     {
+    /* Estados emocionales base (4 variaciones aleatorias cada uno en `anims/`) */
     case EYES_STATE_NEUTRAL:
-        start_neutral_anims();
-        break;
     case EYES_STATE_HAPPY:
-        start_happy_anims();
-        break;
     case EYES_STATE_SAD:
-        start_sad_anims();
-        break;
     case EYES_STATE_ANGRY:
-        start_angry_anims();
-        break;
-    case EYES_STATE_DIZZY:
-        start_dizzy_anims();
-        break;
-    case EYES_STATE_SLEEP:
-        start_sleep_anims();
-        break;
     case EYES_STATE_LOVE:
-        start_love_anims();
-        break;
+    case EYES_STATE_DIZZY:
+    case EYES_STATE_SLEEP:
     case EYES_STATE_CURIOUS:
-        start_curious_anims();
+        eyes_organic_start(state);
         break;
-    /* Nuevos estados exclusivos de Modo Encuentro / Banda de Carnaval */
+
+    /* Estados de proximidad y banda de Carnaval (`eyes_encounter_anims.h`) */
     case EYES_STATE_RADAR:
         eyes_anim_start_radar(eye_l, eye_r);
         break;
@@ -382,14 +134,24 @@ static void start_state_anims(eyes_state_t state)
         eyes_anim_start_excited(eye_l, eye_r, cheek_l, cheek_r);
         break;
     case EYES_STATE_PARTY:
-        eyes_anim_start_party(eye_l, eye_r, party_shades);
+        eyes_anim_start_party(eye_l, eye_r, party_layer);
         break;
     default:
         break;
     }
 }
 
-/* Helper para crear cada ojo con sus párpados recortados */
+/* ============================================================================
+ * CONSTRUCCIÓN DE WIDGETS BASE
+ * ============================================================================ */
+
+/**
+ * @brief Crea un ojo blanco con recorte interno (`clip_corner`) y sus párpados superior e inferior.
+ * @param offset_x Desplazamiento horizontal respecto al centro (`-EYE_OFFSET_X` o `+EYE_OFFSET_X`).
+ * @param out_lid Puntero de salida donde se almacena el párpado superior creado.
+ * @param out_cheek Puntero de salida donde se almacena la mejilla inferior creada.
+ * @return Puntero al objeto raíz del ojo.
+ */
 static lv_obj_t *create_single_eye(int offset_x, lv_obj_t **out_lid, lv_obj_t **out_cheek)
 {
     lv_obj_t *eye = lv_obj_create(scr_eyes);
@@ -427,7 +189,11 @@ static lv_obj_t *create_single_eye(int offset_x, lv_obj_t **out_lid, lv_obj_t **
     return eye;
 }
 
-/* Helper para construir un corazón compuesto por 2 círculos + rombo */
+/**
+ * @brief Construye un ojo en forma de corazón mediante dos lóbulos circulares y un rombo rotado 45°.
+ * @param offset_x Desplazamiento horizontal respecto al centro.
+ * @return Contenedor raíz del corazón (oculto por defecto).
+ */
 static lv_obj_t *create_heart_eye(int offset_x)
 {
     lv_obj_t *cont = lv_obj_create(scr_eyes);
@@ -472,7 +238,10 @@ static lv_obj_t *create_heart_eye(int offset_x)
 }
 
 /**
- * @brief Actualiza cada 450 ms el ícono de escaneo de la franja amarilla superior.
+ * @brief Callback periódico (450 ms) que actualiza el ícono de antena en la franja amarilla:
+ *        - Oculto si el Modo Encuentro está desactivado.
+ *        - Ondas expansivas animadas mientras escanea en solitario (`RSSI < -86 dBm`).
+ *        - Ondas fijas encendidas cuando detecta al menos un compañero cercano.
  */
 static void radar_badge_timer_cb(lv_timer_t *t)
 {
@@ -480,7 +249,6 @@ static void radar_badge_timer_cb(lv_timer_t *t)
     if (!radar_badge)
         return;
 
-    /* Ocultar si el Modo Encuentro está apagado */
     if (!robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER) || !robot_network_is_enabled())
     {
         lv_obj_set_hidden(radar_badge, true);
@@ -490,7 +258,6 @@ static void radar_badge_timer_cb(lv_timer_t *t)
 
     lv_obj_set_hidden(radar_badge, false);
 
-    /* Si ya detectó un compañero (>= -86 dBm), deja ambas ondas fijas */
     if (robot_network_get_best_rssi() >= -86)
     {
         lv_obj_set_hidden(radar_arc1, false);
@@ -498,20 +265,20 @@ static void radar_badge_timer_cb(lv_timer_t *t)
         return;
     }
 
-    /* Mientras escanea en solitario, anima las ondas expansivas (0 -> 1 -> 2) */
     radar_anim_step = (radar_anim_step + 1) % 3;
     lv_obj_set_hidden(radar_arc1, radar_anim_step < 1);
     lv_obj_set_hidden(radar_arc2, radar_anim_step < 2);
 }
 
+/* ============================================================================
+ * API PÚBLICA
+ * ============================================================================ */
 
-/* ============================================================
- * API pública
- * ============================================================ */
 void eyes_ui_create(void)
 {
     if (!display_lock())
         return;
+
     scr_eyes = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_eyes, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr_eyes, LV_OPA_COVER, 0);
@@ -520,12 +287,12 @@ void eyes_ui_create(void)
     eye_r = create_single_eye(EYE_OFFSET_X, &lid_r, &cheek_r);
     heart_l = create_heart_eye(-EYE_OFFSET_X);
     heart_r = create_heart_eye(EYE_OFFSET_X);
-    party_shades = eyes_create_party_shades(scr_eyes);
+    party_layer = eyes_create_party_shades(scr_eyes);
 
-    //Creando e inicializando el icono de radar
+    eyes_organic_init(eye_l, eye_r, lid_l, lid_r, cheek_l, cheek_r, heart_l, heart_r);
+
     radar_badge = eyes_create_radar_badge(scr_eyes, &radar_arc1, &radar_arc2);
     radar_badge_timer = lv_timer_create(radar_badge_timer_cb, 450, NULL);
-
 
     start_state_anims(current_state);
     display_unlock();
@@ -543,10 +310,9 @@ void eyes_ui_show(void)
 
 void eyes_ui_set_state(eyes_state_t state)
 {
-    if (state >= EYES_STATE_COUNT)
+    if (state >= EYES_STATE_COUNT || state == current_state)
         return;
-    if (state == current_state)
-        return;
+
     current_state = state;
     if (!display_lock())
         return;
