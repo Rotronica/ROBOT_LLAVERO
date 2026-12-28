@@ -99,3 +99,5 @@ int8_t web_portal_get_band_rssi_threshold(void);
  * @return Porcentaje de brillo (por defecto `80`).
  */
 uint8_t web_portal_get_oled_brightness(void);
+
+void web_portal_get_owner_name(char *out_owner, size_t owner_len);

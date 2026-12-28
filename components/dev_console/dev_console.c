@@ -4,7 +4,7 @@
  *
  * SINTAXIS ESTÁNDAR DE COMANDOS:
  * - Sin argumentos:            `status`, `help`, `portal_ui`, `nvs_dump`, `sys_reboot`
- * - Argumento numérico:        `band_rssi -57`, `sfx 2`, `oled_bright 80`
+ * - Argumento numérico:        `band_rssi -57`, `sfx 2`, `oled_bright 80`, `ai_bond 700`
  * - Argumento de texto:        `eyes "happy"`, `title_song "Viva mi San Jose"`
  *
  * ARQUITECTURA DESACOPLADA:
@@ -12,20 +12,69 @@
  *   accede directamente al espacio NVS `"portal_cfg"` mediante `dev_read_portal_nvs()`.
  * - Puede invocarse desde el endpoint HTTP `POST /api/cmd` o desde cualquier terminal UART.
  *
- * GUÍA PARA AGREGAR NUEVOS COMANDOS EN 2 PASOS (SIN TOCAR HTML NI HTTP):
- *   1. Implementa una función estática con la firma:
- *      `static void cmd_mi_comando(const char *arg, char *out, size_t out_size)`
- *   2. Registra una nueva fila en la tabla `dev_commands[]`:
- *      - `has_arg = false`: comando exacto sin parámetros (`arg = ""`).
- *      - `has_arg = true, is_string_arg = false`: recibe un número separado por espacio (`band_rssi -57`).
- *      - `has_arg = true, is_string_arg = true`: exige y extrae el texto entre comillas (`eyes "happy"`).
- *      - `show_in_help = true`: visible en `help` | `false`: comando avanzado documentado en GitHub.
+ * ============================================================================
+ * GUÍA CON EJEMPLOS PARA AGREGAR NUEVOS COMANDOS (SIN TOCAR HTML NI HTTP)
+ * ============================================================================
+ *
+ * PASO 0: Si el comando llama a funciones de otro componente (ej. `robot_ai.h`),
+ *         añade ese componente a `REQUIRES` en `components/dev_console/CMakeLists.txt`
+ *         e incluye su cabecera `#include "robot_ai.h"` en este archivo.
+ *         (Nota: nunca incluyas `web_portal.h` para evitar dependencia circular).
+ *
+ * PASO 1: Escribe la función manejadora con la firma estándar:
+ *         `static void cmd_<nombre>(const char *arg, char *out, size_t out_size)`
+ *
+ *   --- Ejemplo A: Comando SIN argumentos (ej. `ai_stats`) ---
+ *   static void cmd_ai_stats(const char *arg, char *out, size_t out_size)
+ *   {
+ *       (void)arg; // Siempre castear a (void) si no usa argumentos
+ *       snprintf(out, out_size, "Nivel actual: %u", robot_ai_get_level());
+ *   }
+ *
+ *   --- Ejemplo B: Comando con argumento NUMÉRICO (ej. `ai_bond 700`) ---
+ *   static void cmd_ai_bond(const char *arg, char *out, size_t out_size)
+ *   {
+ *       int val = atoi(arg); // El despachador ya validó que `arg` no esté vacío
+ *       if (val >= 0 && val <= 1000) {
+ *           robot_ai_set_bond_for_test((uint16_t)val);
+ *           snprintf(out, out_size, "Vinculo fijado en %d", val);
+ *       } else {
+ *           snprintf(out, out_size, "Rango invalido (0..1000)");
+ *       }
+ *   }
+ *
+ *   --- Ejemplo C: Comando con argumento de TEXTO entre comillas (ej. `say "Hola"`) ---
+ *   static void cmd_say(const char *arg, char *out, size_t out_size)
+ *   {
+ *       // El despachador ya exigió comillas dobles y entregó `arg` limpio sin ellas
+ *       eyes_ui_say(arg, 3000);
+ *       snprintf(out, out_size, "Mostrando en OLED: \"%s\"", arg);
+ *   }
+ *
+ * PASO 2: Registra cada comando como una fila en la tabla `dev_commands[]`:
+ *         Formato: { "nombre", has_arg, is_string_arg, show_in_help, "Descripcion", funcion }
+ *         Formato: { "nombre", requiere_arg, arg_es_texto, visible_en_help, "Descripcion", funcion }
+ *         - nombre          : Palabra clave en snake_case (ej. "ai_bond").
+ *         - requiere_arg    : true si lleva parámetro tras un espacio | false si va solo.
+ *         - arg_es_texto    : true si el parámetro va entre "comillas" | false si es número.
+ *         - visible_en_help : true si aparece en `help` | false si es comando avanzado de GitHub.
+ *         - Descripcion     : Texto corto de ayuda mostrado al usuario.
+ *         - funcion         : Nombre de la función estática creada en el Paso 1.
+ *   {"ai_stats", false, false, false, "Muestra nivel de IA",         cmd_ai_stats},
+ *   {"ai_bond",  true,  false, false, "Fija vinculo (0..1000)",      cmd_ai_bond},
+ *   {"say",      true,  true,  false, "Escribe texto en franja OLED", cmd_say},
+ *
+ *   Nota sobre `show_in_help`:
+ *   - `true`  -> Aparece en la lista al escribir `help` en el celular.
+ *   - `false` -> Comando avanzado/oculto (documentar solo en el README de GitHub).
  */
 
 #include "dev_console.h"
 #include "option_portal_ui.h"
 #include "eyes_ui.h"
 #include "robot_audio.h"
+#include "robot_ai.h"
+
 #include "esp_system.h"
 #include "nvs.h"
 
@@ -263,6 +312,20 @@ static void cmd_sys_reboot(const char *arg, char *out, size_t out_size)
     esp_restart();
 }
 
+/** @brief Comando avanzado `ai_bond`: verifica los niveles de evolucion del robot*/
+static void cmd_ai_bond(const char *arg, char *out, size_t out_size)
+{
+    int val = atoi(arg); // El despachador ya validó que `arg` no esté vacío
+    if (val >= 0 && val <= 1000) {
+        robot_ai_set_bond_for_test((uint16_t)val);
+        snprintf(out, out_size, "Vinculo fijado en %d (Nivel %u/4)", val, robot_ai_get_level());
+
+    } else {
+        snprintf(out, out_size, "Rango invalido (0..1000)");
+    }
+}
+
+
 /* ============================================================================
  * TABLA MAESTRA DE COMANDOS REGISTRADOS
  * ============================================================================ */
@@ -274,11 +337,12 @@ static const dev_cmd_entry_t dev_commands[] = {
     {"portal_ui",   false, false, true,  "Vuelve a mostrar la pantalla Portal Web",     cmd_portal_ui},
 
     /* Comandos avanzados / ocultos (documentados en GitHub) */
-    {"sfx",         true,  false, false, "Reproduce efecto sonoro (ej. sfx 2)",         cmd_sfx},
-    {"band_rssi",   true,  false, false, "Calibra radio de banda (ej. band_rssi -57)",  cmd_band_rssi},
-    {"oled_bright", true,  false, false, "Ajusta brillo OLED (ej. oled_bright 80)",     cmd_oled_bright},
-    {"nvs_dump",    false, false, false, "Muestra variables NVS de portal_cfg",         cmd_nvs_dump},
-    {"sys_reboot",  false, false, false, "Reinicia el ESP32-C3",                        cmd_sys_reboot}
+    {"sfx",         true,   false,  false,  "Reproduce efecto sonoro (ej. sfx 2)",          cmd_sfx},
+    {"band_rssi",   true,   false,  false,  "Calibra radio de banda (ej. band_rssi -57)",   cmd_band_rssi},
+    {"oled_bright", true,   false,  false,  "Ajusta brillo OLED (ej. oled_bright 80)",      cmd_oled_bright},
+    {"nvs_dump",    false,  false,  false,  "Muestra variables NVS de portal_cfg",          cmd_nvs_dump},
+    {"sys_reboot",  false,  false,  false,  "Reinicia el ESP32-C3",                         cmd_sys_reboot},
+    {"ai_bond",     true,   false,  false,  "Fija vinculo (0..1000)",                       cmd_ai_bond}
 };
 
 static const size_t dev_commands_count = sizeof(dev_commands) / sizeof(dev_commands[0]);

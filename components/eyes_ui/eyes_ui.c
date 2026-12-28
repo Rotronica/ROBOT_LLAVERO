@@ -49,6 +49,9 @@ static lv_obj_t *radar_badge = NULL;        /**< Contenedor del ícono de antena
 static lv_obj_t *radar_arc1 = NULL;         /**< Primera onda concéntrica interna */
 static lv_obj_t *radar_arc2 = NULL;         /**< Segunda onda concéntrica externa */
 static lv_timer_t *radar_badge_timer = NULL; /**< Temporizador LVGL de animación de escaneo (450 ms) */
+static lv_obj_t *lbl_speech   = NULL; /**< Globo de texto de Ignacio en la franja amarilla */
+static lv_timer_t *speech_timer = NULL; /**< Temporizador de auto-ocultado del diálogo */
+
 static uint8_t radar_anim_step = 0;         /**< Paso actual de expansión de ondas (0..2) */
 
 static eyes_state_t current_state = EYES_STATE_NEUTRAL; /**< Estado emocional activo */
@@ -141,6 +144,14 @@ static void start_state_anims(eyes_state_t state)
     }
 }
 
+static void speech_timeout_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (lbl_speech)
+        lv_obj_set_hidden(lbl_speech, true);
+    if (speech_timer)
+        lv_timer_pause(speech_timer);
+}
 /* ============================================================================
  * CONSTRUCCIÓN DE WIDGETS BASE
  * ============================================================================ */
@@ -294,6 +305,19 @@ void eyes_ui_create(void)
     radar_badge = eyes_create_radar_badge(scr_eyes, &radar_arc1, &radar_arc2);
     radar_badge_timer = lv_timer_create(radar_badge_timer_cb, 450, NULL);
 
+    /* Globo de diálogo / pensamiento de Ignacio en la franja amarilla (x = 2..106) */
+    lbl_speech = lv_label_create(scr_eyes);
+    lv_obj_set_width(lbl_speech, 104);
+    lv_label_set_long_mode(lbl_speech, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_color(lbl_speech, lv_color_white(), 0);
+    lv_obj_set_style_anim_duration(lbl_speech, 4000, 0);
+    lv_obj_set_pos(lbl_speech, 2, 1);
+    lv_obj_set_hidden(lbl_speech, true);
+
+    speech_timer = lv_timer_create(speech_timeout_cb, 3000, NULL);
+    lv_timer_pause(speech_timer);
+
+
     start_state_anims(current_state);
     display_unlock();
     ESP_LOGI(TAG, "Pantalla de ojos creada");
@@ -325,3 +349,45 @@ eyes_state_t eyes_ui_get_state(void)
 {
     return current_state;
 }
+
+void eyes_ui_say(const char *text, uint32_t duration_ms)
+{
+    if (!text || !lbl_speech)
+        return;
+    if (!display_lock())
+        return;
+
+    lv_label_set_text(lbl_speech, text);
+    lv_obj_set_hidden(lbl_speech, false);
+
+    if (speech_timer)
+    {
+        if (duration_ms > 0)
+        {
+            lv_timer_set_period(speech_timer, duration_ms);
+            lv_timer_reset(speech_timer);
+            lv_timer_resume(speech_timer);
+        }
+        else
+        {
+            lv_timer_pause(speech_timer);
+        }
+    }
+
+    display_unlock();
+}
+
+void eyes_ui_clear_speech(void)
+{
+    if (!lbl_speech)
+        return;
+    if (!display_lock())
+        return;
+
+    lv_obj_set_hidden(lbl_speech, true);
+    if (speech_timer)
+        lv_timer_pause(speech_timer);
+
+    display_unlock();
+}
+

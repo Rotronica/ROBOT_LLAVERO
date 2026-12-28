@@ -54,6 +54,10 @@ static const char *TAG = "WEB_PORTAL";
 #define NVS_KEY_BAND_RSSI  "band_rssi"  /**< Umbral RSSI de entrada a banda en dBm (i8) */
 #define NVS_KEY_BRIGHT     "oled_bri"   /**< Porcentaje de brillo/contraste OLED 10..100 (u16) */
 
+#define NVS_KEY_NICK       "nickname"   /**< Segundo nombre / apodo opcional (string) */
+#define NVS_KEY_OWNER      "owner_name" /**< Nombre del dueño para diálogos en Nivel 3-4 (string) */
+
+
 /* Punteros binarios generados por CMake para `web/index.html` */
 extern const uint8_t index_html_start[] asm("_binary_index_html_start");
 extern const uint8_t index_html_end[]   asm("_binary_index_html_end");
@@ -309,13 +313,17 @@ static esp_err_t handle_root_get(httpd_req_t *req)
 static esp_err_t handle_config_get(httpd_req_t *req)
 {
     char nick[13] = "";
+    char owner[15] = "";
     char ssid[33] = "";
     char esc_nick[28] = "";
+    char esc_owner[32] = "";
     char esc_ssid[70] = "";
 
     load_str_nvs(NVS_KEY_NICK, nick, sizeof(nick));
+    load_str_nvs(NVS_KEY_OWNER, owner, sizeof(owner));
     load_str_nvs(NVS_KEY_SSID, ssid, sizeof(ssid));
     json_escape(esc_nick, nick, sizeof(esc_nick));
+    json_escape(esc_owner, owner, sizeof(esc_owner));
     json_escape(esc_ssid, ssid, sizeof(esc_ssid));
 
     uint16_t focus_min = load_u16_nvs(NVS_KEY_FOCUS_MIN, 25);
@@ -324,11 +332,11 @@ static esp_err_t handle_config_get(httpd_req_t *req)
     uint16_t sleep_min = load_u16_nvs(NVS_KEY_SLEEP_MIN, 22 * 60 + 30);
     uint16_t wake_min  = load_u16_nvs(NVS_KEY_WAKE_MIN, 7 * 60);
 
-    char json[280];
+    char json[340];
     snprintf(json, sizeof(json),
-             "{\"nick\":\"%s\",\"ssid\":\"%s\",\"focus\":%u,\"brk\":%u,\"eye20\":%u,"
+             "{\"nick\":\"%s\",\"owner\":\"%s\",\"ssid\":\"%s\",\"focus\":%u,\"brk\":%u,\"eye20\":%u,"
              "\"sleep\":\"%02u:%02u\",\"wake\":\"%02u:%02u\"}",
-             esc_nick, esc_ssid,
+             esc_nick, esc_owner, esc_ssid,
              (unsigned)focus_min, (unsigned)break_min, (unsigned)eye_brk,
              (unsigned)(sleep_min / 60), (unsigned)(sleep_min % 60),
              (unsigned)(wake_min / 60), (unsigned)(wake_min % 60));
@@ -337,6 +345,7 @@ static esp_err_t handle_config_get(httpd_req_t *req)
     httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
+
 
 /** @brief Guarda los parámetros enviados desde el formulario web y sincroniza el reloj (`BOT4`). */
 static esp_err_t handle_save_post(httpd_req_t *req)
@@ -348,6 +357,7 @@ static esp_err_t handle_save_post(httpd_req_t *req)
     body[len] = '\0';
 
     char nick[13] = {0};
+    char owner[15] = {0};
     char ssid[33] = {0};
     char pass[65] = {0};
     char focus_str[8] = {0};
@@ -358,6 +368,7 @@ static esp_err_t handle_save_post(httpd_req_t *req)
     char epoch_str[20] = {0};
 
     extract_form_field(body, "nick", nick, sizeof(nick));
+    extract_form_field(body, "owner", owner, sizeof(owner));
     extract_form_field(body, "ssid", ssid, sizeof(ssid));
     extract_form_field(body, "pass", pass, sizeof(pass));
     extract_form_field(body, "focus", focus_str, sizeof(focus_str));
@@ -368,6 +379,7 @@ static esp_err_t handle_save_post(httpd_req_t *req)
     extract_form_field(body, "epoch", epoch_str, sizeof(epoch_str));
 
     save_str_nvs(NVS_KEY_NICK, nick);
+    save_str_nvs(NVS_KEY_OWNER, owner);
     save_str_nvs(NVS_KEY_SSID, ssid);
     if (pass[0] != '\0' || ssid[0] == '\0')
         save_str_nvs(NVS_KEY_PASS, pass);
@@ -596,4 +608,13 @@ int8_t web_portal_get_band_rssi_threshold(void)
 uint8_t web_portal_get_oled_brightness(void)
 {
     return (uint8_t)load_u16_nvs(NVS_KEY_BRIGHT, 80);
+}
+/**
+ * @brief Obtiene el nombre del dueño guardado en NVS (`owner_name`).
+ * @param out_owner Buffer de salida (mínimo 15 bytes). Queda en `""` si aún no se configuró.
+ * @param owner_len Tamaño del buffer `out_owner`.
+ */
+void web_portal_get_owner_name(char *out_owner, size_t owner_len)
+{
+    load_str_nvs(NVS_KEY_OWNER, out_owner, owner_len);
 }

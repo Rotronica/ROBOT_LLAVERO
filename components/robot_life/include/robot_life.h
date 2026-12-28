@@ -1,12 +1,19 @@
 /**
  * @file robot_life.h
- * @brief Interfaz pública de la máquina de comportamiento emocional y social del robot.
+ * @brief Interfaz pública de la máquina de comportamiento emocional, personalidad evolutiva
+ *        y supervisión de enfoque del robot Ignacio.
  *
- * Coordina dos modos de operación principales:
- * - **Modo Mascota (Tamagotchi):** Gestiona las reacciones a caricias táctiles,
- *   transiciones por inactividad (Neutral -> Triste -> Dormido) y el ciclo de Deep Sleep.
- * - **Modo Encuentro / Banda:** Escucha los eventos de proximidad y sincronización ESP-NOW
- *   para actualizar las expresiones faciales y controlar la reproducción musical en grupo.
+ * ARQUITECTURA DE MODOS:
+ * - **Vida Autónoma Evolutiva (`robot_ai`):** Ignacio explora su entorno con curiosidad
+ *   (`CURIOUS`), aprende las rutinas horarias de su dueño en 48 bytes de NVS, evoluciona
+ *   del Nivel 1 al 4 expresándose en la franja amarilla con el nombre del dueño, reacciona
+ *   a cosquillas rápidas (`DIZZY`) y se pone gruñón (`ANGRY`) si lo despiertan de noche.
+ * - **Supervisión de Estudio / Escritorio PC (`SETTING_POMODORO`):** Acompaña al dueño en
+ *   pantalla con mirada enfocada, muestra el contador de tiempo y recuerda descansar la vista
+ *   cada 20 minutos.
+ * - **Modo Encuentro / Banda (`ESP-NOW`):** Coordina expresiones de proximidad (`RADAR`,
+ *   `ALERT`, `EXCITED`, `PARTY`) y música sincronizada en grupo, con auto-apagado tras
+ *   10 minutos en solitario para ahorrar batería.
  */
 
 #pragma once
@@ -15,48 +22,42 @@
 #include "eyes_ui.h"
 
 /**
- * @brief Inicializa la máquina de vida, crea los temporizadores de FreeRTOS
- *        y registra los callbacks de red para proximidad y música sincronizada.
+ * @brief Inicializa el cerebro evolutivo (`robot_ai`), crea los temporizadores de FreeRTOS
+ *        y registra los callbacks de red ESP-NOW para proximidad y música en banda.
  *
- * @note Debe llamarse una sola vez durante el arranque del sistema, después de
- *       inicializar `eyes_ui`, `robot_audio` y `robot_network`.
+ * @note Debe llamarse una sola vez durante `app_fsm_init()`, tras inicializar `eyes_ui`,
+ *       `robot_audio` y `robot_settings_nvs`.
  */
 void robot_life_init(void);
 
 /**
  * @brief Procesa una pulsación o caricia detectada por el sensor táctil capacitivo.
  *
- * Comportamiento según el contexto actual:
- * - Si está dormido, pausado o en debounce: ignora la entrada.
- * - Si está tocando en banda: ignora la entrada para no interrumpir la melodía.
- * - Si está en rango de encuentro (sin tocar aún): muestra ojos de amor temporalmente.
- * - Si está en modo solitario: incrementa el contador de caricias (1-3 feliz, 4 amor, 5 dormir).
+ * Comportamiento contextual:
+ * - Si está en `Light Sleep` de hardware o en debounce: ignora la entrada.
+ * - Si está en `Radar Standby` (OLED apagada) o cerrando los ojos (`is_asleep`):
+ *   despierta al instante (poniéndose gruñón `ANGRY` si es horario nocturno).
+ * - Si está tocando música en banda: ignora el toque para no interrumpir la melodía.
+ * - En solitario: detecta cosquillas rápidas (`DIZZY`), caricias progresivas (`HAPPY` -> `LOVE`)
+ *   y orden manual de dormir (`SLEEP` a los 7 toques).
  *
- * @return true si el toque fue procesado como una interacción válida; false si fue ignorado.
+ * @return `true` si el toque fue procesado; `false` si fue ignorado.
  */
 bool robot_life_process_caress(void);
 
 /**
- * @brief Pausa los temporizadores emocionales, resetea el contador de caricias
- *        y detiene la música si estaba reproduciéndose.
- *
- * @note Llamar al entrar al menú de configuración para evitar que el robot se duerma
- *       o cambie de estado mientras el usuario navega por las opciones.
+ * @brief Pausa los temporizadores emocionales, consolida memoria en NVS y detiene la música
+ *        al ingresar al menú carrusel o a subpantallas.
  */
 void robot_life_pause(void);
 
 /**
- * @brief Reanuda la lógica emocional al salir del menú hacia la pantalla principal de ojos.
- *
- * @note Si no hay compañeros en rango de encuentro, reinicia el temporizador de inactividad
- *       del modo Tamagotchi.
+ * @brief Reanuda la máquina de vida al salir del menú hacia la pantalla principal de ojos,
+ *        sincronizando el modo Estudio/PC (`SETTING_POMODORO`) y la fase de proximidad ESP-NOW.
  */
 void robot_life_resume(void);
 
 /**
- * @brief Restaura el estado emocional activo tras despertar de un reinicio o sueño profundo.
- *
- * Reinicia todas las banderas de encuentro, limpia el contador de caricias,
- * devuelve los ojos a `EYES_STATE_NEUTRAL` y arranca el ciclo de vida.
+ * @brief Restaura el estado emocional despierto y reinicia contadores tras despertar.
  */
 void robot_life_wakeup(void);

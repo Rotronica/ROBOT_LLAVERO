@@ -6,11 +6,14 @@
  * - Estados emocionales base (0..7): Delegados a `eyes_organic_anims.h`, donde cada
  *   estado ejecuta 4 micro-gestos aleatorios definidos en `anims/eyes_anim_*.h`.
  * - Estados de Encuentro / Banda (8..11): Delegados a `eyes_encounter_anims.h`.
+ * - Globo de diálogo (`eyes_ui_say`): Muestra pensamientos y palabras en la franja
+ *   amarilla superior (`x = 2..106`) sin tapar los ojos ni el radar ESP-NOW.
  */
 
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "lvgl.h"
 
 /**
@@ -55,3 +58,16 @@ void eyes_ui_set_state(eyes_state_t state);
  * @return Estado actual (`eyes_state_t`).
  */
 eyes_state_t eyes_ui_get_state(void);
+
+/**
+ * @brief Muestra un mensaje o balbuceo de Ignacio en la franja amarilla superior (`x = 2..106`)
+ *        sin tapar el ícono de radar ni los ojos de la zona azul.
+ * @param text Texto UTF-8 / ASCII a mostrar (si supera el ancho, se desplaza suavemente).
+ * @param duration_ms Tiempo en milisegundos antes de ocultar el mensaje (`0` = permanente hasta limpiar).
+ */
+void eyes_ui_say(const char *text, uint32_t duration_ms);
+
+/**
+ * @brief Borra inmediatamente cualquier mensaje visible en la franja amarilla.
+ */
+void eyes_ui_clear_speech(void);
