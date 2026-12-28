@@ -29,6 +29,7 @@
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_mac.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -478,19 +479,31 @@ void web_portal_start(void)
     if (!ap_netif)
         ap_netif = esp_netif_create_default_wifi_ap();
 
+    /* Generar SSID único con los últimos 2 bytes de la MAC (ej. "IGNACIO-A4F2") */
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+
+    char unique_ssid[24];
+    snprintf(unique_ssid, sizeof(unique_ssid), "IGNACIO-%02X%02X", mac[4], mac[5]);
+
     wifi_config_t ap_cfg = {
         .ap = {
-            .ssid = PORTAL_AP_SSID,
-            .ssid_len = strlen(PORTAL_AP_SSID),
             .channel = 1,
             .password = "",
             .max_connection = 2,
             .authmode = WIFI_AUTH_OPEN
         }
     };
+    strncpy((char *)ap_cfg.ap.ssid, unique_ssid, sizeof(ap_cfg.ap.ssid) - 1);
+    ap_cfg.ap.ssid_len = (uint8_t)strlen(unique_ssid);
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+
+    /* Actualizar el nombre de red único en la pantalla OLED del robot */
+    char oled_ssid_line[32];
+    snprintf(oled_ssid_line, sizeof(oled_ssid_line), "Red: %s", unique_ssid);
+    option_portal_ui_set_ssid(oled_ssid_line);
 
     xTaskCreate(captive_dns_task, "captive_dns", 3072, NULL, 4, &dns_task_handle);
 
@@ -511,9 +524,10 @@ void web_portal_start(void)
         httpd_register_err_handler(http_server, HTTPD_404_NOT_FOUND, handle_captive_redirect);
     }
 
-    option_portal_ui_set_status("WiFi listo: 192.168.4.1");
-    ESP_LOGI(TAG, "Portal Web + Consola Dev activos en '%s' (192.168.4.1)", PORTAL_AP_SSID);
+    option_portal_ui_set_status("Escanea QR");
+    ESP_LOGI(TAG, "Portal Web + Consola Dev activos en '%s' (192.168.4.1)", unique_ssid);
 }
+
 
 void web_portal_stop(void)
 {

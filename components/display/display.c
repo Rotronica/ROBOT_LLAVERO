@@ -20,8 +20,8 @@
  * La conexión física (SDA=5, SCL=6, dirección 0x3C) es la misma
  * para ambas pantallas.
  * ============================================================ */
-#define USE_SSD1306
-//#define USE_SH1106
+//#define USE_SSD1306
+#define USE_SH1106
 
 /* ============================================================
  * INCLUDES CONDICIONALES DEL DRIVER SH1106
