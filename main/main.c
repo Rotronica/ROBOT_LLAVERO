@@ -12,6 +12,7 @@
 #include "app_fsm.h"
 #include "robot_sleep.h"
 #include "robot_audio.h"
+#include "robot_time.h"
 
 /**
  * @file main.c
@@ -71,6 +72,14 @@ static void on_long_press(void *arg, void *usr_data)
     ESP_LOGI(TAG, "Pulsacion LARGA -> FSM");
     app_fsm_on_long_press();
 }
+static void on_double_press(void *arg, void *usr_data)
+{
+    if (is_waking_up)
+        return;
+    ESP_LOGI(TAG, "Pulsacion DOBLE -> FSM");
+    app_fsm_on_double_press();
+}
+
 
 /* ============================================================
  * Configuración y creación del botón
@@ -98,6 +107,8 @@ static button_handle_t create_button(void)
 
     iot_button_register_cb(btn, BUTTON_SINGLE_CLICK,
                            NULL, on_short_press, NULL);
+    iot_button_register_cb(btn, BUTTON_DOUBLE_CLICK,
+                           NULL, on_double_press, NULL);
     iot_button_register_cb(btn, BUTTON_LONG_PRESS_START,
                            NULL, on_long_press, NULL);
 
@@ -118,20 +129,22 @@ void app_main(void)
     ESP_LOGI(TAG, "Display listo");
 
     robot_audio_init();
-    // robot_audio_play_diablada(1);
-    // vTaskDelay(pdMS_TO_TICKS(50000)); // Esperar a que termine
+
     /* 2. Crear pantallas y mostrar la inicial (ojos) */
     app_fsm_init();
     ESP_LOGI(TAG, "FSM lista");
 
     ESP_LOGI(TAG, "Preparando robot network...");
     robot_network_init();
-    // Si el modo banda estaba activado en NVS, arrancarlo
     if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
     {
         robot_network_set_enabled(true);
         ESP_LOGI(TAG, "Robot network activado!!");
     }
+
+    /* Sincronizar reloj NTP ahora que esp_netif y Wi-Fi están inicializados */
+    robot_time_init_and_sync();
+
     /* 3. Pulsador. Si falla, seguimos mostrando los ojos sin control. */
     if (create_button() == NULL)
     {

@@ -533,6 +533,8 @@ void robot_network_init(void)
         ESP_ERROR_CHECK(evt_err);
     }
 
+    esp_netif_create_default_wifi_sta();
+
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -587,6 +589,12 @@ void robot_network_set_enabled(bool enabled)
     is_enabled = enabled;
     if (enabled)
     {
+        /* Restaurar parámetros de radio óptimos para ESP-NOW tras uso de Wi-Fi STA/AP */
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_wifi_set_ps(WIFI_PS_NONE);
+        esp_wifi_set_max_tx_power(44);
+        esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);
+
         memset(peers, 0, sizeof(peers));
         song_playing = false;
         last_peer_playing_tick = 0;
@@ -602,6 +610,7 @@ void robot_network_set_enabled(bool enabled)
         xTimerStop(music_sync_timer, 0);
     }
 }
+
 
 bool robot_network_is_enabled(void) { return is_enabled; }
 int8_t robot_network_get_best_rssi(void) { return best_rssi; }

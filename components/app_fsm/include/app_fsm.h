@@ -29,5 +29,8 @@ void app_fsm_on_short_press(void);
 /** @brief Procesa una pulsación larga del sensor capacitivo (entrar/confirmar/salir). */
 void app_fsm_on_long_press(void);
 
+/** @brief Procesa un doble toque rápido del sensor capacitivo (vista rápida del reloj). */
+void app_fsm_on_double_press(void);
+
 /** @brief Fuerza el retorno inmediato a la pantalla de ojos (usado al despertar de Light Sleep). */
 void app_fsm_force_eyes_state(void);

@@ -16,7 +16,7 @@
 typedef enum
 {
     SETTING_ENCOUNTER_MODE = 0, // Buscar otros robots
-    SETTING_PET_MODE,           // Modo mascota activo
+    SETTING_TIME_MODE,           // Modo Reloj
     SETTING_POMODORO,           // Modo pomodoro
     SETTING_SOUND,              // Sonido activado
     SETTING_BACK,

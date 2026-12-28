@@ -8,4 +8,5 @@ idf_component_register(SRCS "app_fsm.c"
                                 option_portal_ui
                                 splash_ui
                                 robot_audio
-                                web_portal)
+                                web_portal
+                                clock_ui)

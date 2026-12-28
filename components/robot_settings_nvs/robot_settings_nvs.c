@@ -9,14 +9,14 @@ static const char *TAG = "SETTINGS_NVS";
 
 static bool settings_values[SETTINGS_KEY_COUNT] = {
     false, // Modo Banda (default OFF)
-    true,  // Mascota (default ON)
+    true,  // Reloj (default ON)
     false, // Pomodoro (default OFF)
     true   // Sonido (default ON)
 };
 
 static const char *key_names[SETTINGS_KEY_COUNT] = {
     "band",
-    "pet",
+    "time",
     "pomodoro",
     "sound"};
 
