@@ -9,20 +9,21 @@
  * 1. RITMO CIRCADIANO NOCTURNO Y CABECEO NATURAL (`night_nod_timer`):
  *    - En horario de sueño (ej. 22:30 a 07:00), Ignacio nunca muestra expresiones diurnas
  *      abiertas (`HAPPY`, `CURIOUS`, `LOVE`).
- *    - Al arrancar o ser despertado de noche, emite `EFFECT_WAKEUP` y mantiene durante
- *      30 segundos exactos (`NIGHT_DROWSY_HOLD_MS`, gobernados exclusivamente por `caress_timer`)
- *      un cabeceo orgánico entre:
- *        * "Ojos chinos" (`EYES_STATE_NEUTRAL` + `eyes_ui_set_drowsy(true)`), donde el
- *          parpadeo deja asomar un instante natural los ojos antes de volver a caer.
+ *    - Al arrancar o ser despertado de noche, mantiene durante 80 segundos exactos
+ *      (`NIGHT_DROWSY_HOLD_MS`, gobernados exclusivamente por `caress_timer`) un cabeceo
+ *      orgánico entre:
+ *        * "Ojos chinos" (`EYES_STATE_NEUTRAL` + `eyes_ui_set_drowsy(true)`).
  *        * Micro-siestas de 2.0 s con los ojos cerrados (`EYES_STATE_SLEEP`).
  *    - Si el usuario insiste con varios toques seguidos, protesta brevemente con el ceño
- *      fruncido (`EYES_STATE_ANGRY`) durante 3.5 s y regresa al cabeceo de ojos chinos.
- * 2. METABOLISMO ORGÁNICO DIURNO (Sin contadores mecánicos):
+ *      fruncido (`EYES_STATE_ANGRY`) y gruñido (`EFFECT_ANGRY` vía `robot_ai_speak`)
+ *      durante 3.5 s y regresa al cabeceo de ojos chinos.
+ * 2. METABOLISMO ORGÁNICO DIURNO Y EXPRESIÓN SONORA ESPONTÁNEA:
  *    - `energy` (`0..100`): Baja con el tiempo; Ignacio se duerme por sí solo cuando `energy <= 12`.
  *    - `affection` (`0..100`): Sube con caricias; activa `EYES_STATE_LOVE` probabilísticamente
  *      combinando afecto momentáneo y Nivel de vínculo (`1..4`).
- *    - `curiosity` (`0..100`): Alterna entre exploración (`CURIOUS`), observación (`NEUTRAL`)
- *      y pensamientos combinatorios en la franja amarilla (`robot_ai_speak`).
+ *    - `curiosity` (`0..100`): Alterna entre exploración (`CURIOUS`), observación (`NEUTRAL`),
+ *      pensamientos con voz R2-D2/M-O (`robot_ai_speak`), silbidos alegres (`EFFECT_WHISTLE`)
+ *      y gorjeos curiosos (`EFFECT_CURIOUS`).
  * 3. SEGURIDAD DE TIMERS EN `LIGHT SLEEP` (`sleep_worker_task`):
  *    - Detiene timers periódicos antes de `esp_light_sleep_start()`, ejecuta el sueño en una
  *      tarea dedicada fuera de `Tmr Svc` y realiza doble refresco de pantalla al despertar.
@@ -55,7 +56,7 @@ static const char *TAG = "ROBOT_LIFE";
 #define HEARTBEAT_TICK_MS        30000  /**< Ciclo vital de 30 s (metabolismo diurno y autoguardado) */
 #define BAND_IDLE_TIMEOUT_TICKS  20     /**< 10 min sin compañeros en Modo Encuentro -> auto-apaga radio */
 #define REACTION_HOLD_MS         3400   /**< Duración base de expresión reactiva diurna */
-#define NIGHT_DROWSY_HOLD_MS     80000  /**< Tiempo exacto encendido de noche antes de dormirse (80s = 1min:20seg) */
+#define NIGHT_DROWSY_HOLD_MS     80000  /**< Tiempo despierto de noche antes de dormirse (80 s = 1m20s) */
 #define NIGHT_ANGRY_HOLD_MS      3500   /**< Duración breve de protesta (`ANGRY`) antes de volver a ojos chinos */
 #define NIGHT_NOD_DROWSY_MS      4800   /**< Tiempo con "ojos chinos" antes de cabecear cerrando los ojos */
 #define NIGHT_NOD_CLOSED_MS      2000   /**< Tiempo con ojos cerrados (`EYES_STATE_SLEEP`) en cada cabeceo */
@@ -68,16 +69,16 @@ static const char *TAG = "ROBOT_LIFE";
 /* ============================================================================
  * VARIABLES INTERNAS DE ESTADO EMOCIONAL Y METABÓLICO
  * ============================================================================ */
-static uint8_t energy = 85;               /**< Energía física (`0`=agotado/sueño, `100`=descansado) */
-static uint8_t affection = 30;            /**< Afecto momentáneo (`0..100`, sube con caricias) */
-static uint8_t curiosity = 65;            /**< Nivel de exploración espontánea (`0..100`) */
+static uint8_t energy = 85;                /**< Energía física (`0`=agotado/sueño, `100`=descansado) */
+static uint8_t affection = 30;             /**< Afecto momentáneo (`0..100`, sube con caricias) */
+static uint8_t curiosity = 65;             /**< Nivel de exploración espontánea (`0..100`) */
 
-static uint8_t rapid_tap_streak = 0;      /**< Racha de toques rápidos consecutivos */
-static uint8_t night_wake_attempts = 0;   /**< Insistencias táctiles recibidas en horario nocturno */
-static bool is_night_angry = false;       /**< true solo durante los 3.5 s de protesta gruñona */
-static bool is_night_nodding_shut = false;/**< true durante los 2.0 s de ojos cerrados del cabeceo */
-static TickType_t last_caress_tick = 0;   /**< Marca de tiempo del último toque táctil */
-static uint16_t band_solo_ticks = 0;      /**< Ticks buscando amigos sin éxito */
+static uint8_t rapid_tap_streak = 0;       /**< Racha de toques rápidos consecutivos */
+static uint8_t night_wake_attempts = 0;    /**< Insistencias táctiles recibidas en horario nocturno */
+static bool is_night_angry = false;        /**< true solo durante los 3.5 s de protesta gruñona */
+static bool is_night_nodding_shut = false; /**< true durante los 2.0 s de ojos cerrados del cabeceo */
+static TickType_t last_caress_tick = 0;    /**< Marca de tiempo del último toque táctil */
+static uint16_t band_solo_ticks = 0;       /**< Ticks buscando amigos sin éxito */
 
 static volatile bool is_asleep = false;          /**< true durante los 3 s previos a apagar pantalla */
 static volatile bool in_hardware_sleep = false;  /**< true mientras esp_light_sleep_start() bloquea */
@@ -100,7 +101,7 @@ static uint32_t study_elapsed_focus_s = 0;
 static TimerHandle_t ai_heartbeat_timer = NULL;
 static TimerHandle_t study_sec_timer = NULL;
 static TimerHandle_t caress_timer = NULL;
-static TimerHandle_t night_nod_timer = NULL;       /**< Alterna "ojos chinos" <-> ojos cerrados (`SLEEP`) */
+static TimerHandle_t night_nod_timer = NULL;
 static TimerHandle_t wakeup_debounce_timer = NULL;
 static TimerHandle_t sleep_delay_timer = NULL;
 
@@ -114,16 +115,11 @@ extern void robot_network_set_music_stop_cb(void (*cb)(void));
  * RITMO CIRCADIANO NOCTURNO Y CABECEO NATURAL
  * ============================================================================ */
 
-/**
- * @brief Callback del temporizador de cabeceo nocturno:
- *        Alterna únicamente entre "ojos chinos" (`NEUTRAL` + `drowsy=true`, 4.8 s) y
- *        ojos cerrados (`EYES_STATE_SLEEP`, 2.0 s), conservando el micro-destello natural
- *        del parpadeo sin introducir fases largas de ojos abiertos.
- */
 static void night_nod_timer_cb(TimerHandle_t xTimer)
 {
     (void)xTimer;
-    if (is_asleep || in_hardware_sleep || is_paused || is_radar_standby || is_night_angry || study_active || in_encounter_range)
+    if (is_asleep || in_hardware_sleep || is_paused || is_radar_standby ||
+        is_night_angry || study_active || in_encounter_range)
         return;
 
     if (!robot_ai_is_night_sleep_hours())
@@ -151,11 +147,10 @@ static void night_nod_timer_cb(TimerHandle_t xTimer)
 
 /**
  * @brief Gestiona las expresiones nocturnas de Ignacio:
- *        - Si `annoyed == true`: protesta brevemente con `EYES_STATE_ANGRY` durante 3.5 s
- *          (`NIGHT_ANGRY_HOLD_MS`) y luego regresa al cabeceo de "ojos chinos".
+ *        - Si `annoyed == true`: protesta brevemente con `EYES_STATE_ANGRY` + `EFFECT_ANGRY`
+ *          durante 3.5 s (`NIGHT_ANGRY_HOLD_MS`) y luego regresa al cabeceo de "ojos chinos".
  *        - Si `annoyed == false`: inicia el cabeceo ("ojos chinos" <-> `SLEEP`) durante
- *          los 30 segundos completos (`NIGHT_DROWSY_HOLD_MS`) antes de dormirse.
- * @param annoyed `true` cuando el usuario insiste tocándolo en horario de sueño.
+ *          los 80 segundos completos (`NIGHT_DROWSY_HOLD_MS`) antes de dormirse.
  */
 static void enter_drowsy_night_phase(bool annoyed)
 {
@@ -168,7 +163,7 @@ static void enter_drowsy_night_phase(bool annoyed)
 
         eyes_ui_set_drowsy(false);
         eyes_ui_set_state(EYES_STATE_ANGRY);
-        robot_audio_play_effect(EFFECT_CRY);
+        /* `robot_ai_speak` dispara `EFFECT_ANGRY` y la frase de protesta (en Nivel >= 2) */
         robot_ai_speak(AI_CONTEXT_ANGRY_NIGHT, 3200);
 
         if (caress_timer)
@@ -191,7 +186,6 @@ static void enter_drowsy_night_phase(bool annoyed)
             xTimerReset(night_nod_timer, 0);
         }
 
-        /* `caress_timer` es el único que controla los 30 s exactos antes de dormirse */
         if (caress_timer)
         {
             xTimerChangePeriod(caress_timer, pdMS_TO_TICKS(NIGHT_DROWSY_HOLD_MS), 0);
@@ -201,7 +195,7 @@ static void enter_drowsy_night_phase(bool annoyed)
 }
 
 /* ============================================================================
- * SUPERVISIÓN DE MODO ESTUDIO / ESCRITORIO PC (POMODORO + PAUSA 20 MIN)
+ * SUPERVISIÓN DE MODO ESTUDIO / ESCRITORIO PC (POMODORO + PAUSA VISUAL 20 MIN)
  * ============================================================================ */
 
 static void sync_study_mode_with_setting(void)
@@ -255,7 +249,7 @@ static void study_sec_timer_cb(TimerHandle_t xTimer)
             if (cfg.eye_break_20min && study_elapsed_focus_s > 0 &&
                 (study_elapsed_focus_s % 1200U) == 0 && study_remaining_s > 60)
             {
-                robot_audio_play_effect(EFFECT_HAPPY_1);
+                /* `robot_ai_speak` dispara `EFFECT_EYE20_CHIME` y el aviso visual */
                 robot_ai_speak(AI_CONTEXT_STUDY_EYE20, 6000);
                 return;
             }
@@ -280,7 +274,7 @@ static void study_sec_timer_cb(TimerHandle_t xTimer)
         study_remaining_s = (uint32_t)cfg.break_min * 60U;
         robot_ai_record_interaction(15, false);
         eyes_ui_set_state(EYES_STATE_HAPPY);
-        robot_audio_play_effect(EFFECT_HAPPY_2);
+        /* `robot_ai_speak` dispara la fanfarria `EFFECT_STUDY_ALARM` */
         robot_ai_speak(AI_CONTEXT_STUDY_DONE, 5000);
     }
     else
@@ -289,7 +283,6 @@ static void study_sec_timer_cb(TimerHandle_t xTimer)
         study_remaining_s = (uint32_t)cfg.focus_min * 60U;
         study_elapsed_focus_s = 0;
         eyes_ui_set_state(EYES_STATE_CURIOUS);
-        robot_audio_play_effect(EFFECT_OK);
         robot_ai_speak(AI_CONTEXT_STUDY_START, 4000);
     }
 }
@@ -321,7 +314,7 @@ static void apply_encounter_eyes(proximity_phase_t phase, bool play_sound)
     case PROXIMITY_PHASE_FAR:
         eyes_ui_set_state(EYES_STATE_RADAR);
         if (play_sound)
-            robot_audio_play_effect(EFFECT_HAPPY_1);
+            robot_audio_play_effect(EFFECT_CURIOUS);
         break;
 
     case PROXIMITY_PHASE_MEDIUM:
@@ -388,9 +381,10 @@ static void sleep_delay_cb(TimerHandle_t xTimer)
 /**
  * @brief Ciclo vital cada 30 segundos:
  *        - Actualiza edad y autoguardado en `robot_ai`.
- *        - En horario nocturno, NO interfiere con `caress_timer` (deja que los 30 s
+ *        - En horario nocturno, NO interfiere con `caress_timer` (deja que los 80 s
  *          de cabeceo se cumplan íntegros sin acortarse tras despertar).
- *        - En horario diurno, gestiona metabolismo (`energy`, `affection`, `curiosity`).
+ *        - En horario diurno, gestiona metabolismo (`energy`, `affection`, `curiosity`)
+ *          y expresiones espontáneas (voz R2-D2/M-O, silbido alegre o gorjeo curioso).
  */
 static void ai_heartbeat_timer_cb(TimerHandle_t xTimer)
 {
@@ -419,7 +413,7 @@ static void ai_heartbeat_timer_cb(TimerHandle_t xTimer)
     if (in_encounter_range || is_radar_standby || study_active)
         return;
 
-    /* De noche, `caress_timer` gobierna los 30 s exactos de cabeceo sin cortes */
+    /* De noche, `caress_timer` gobierna los 80 s exactos de cabeceo sin cortes */
     if (robot_ai_is_night_sleep_hours())
         return;
 
@@ -456,9 +450,21 @@ static void ai_heartbeat_timer_cb(TimerHandle_t xTimer)
                                  : EYES_STATE_NEUTRAL;
     eyes_ui_set_state(next_mood);
 
-    if ((esp_random() % 100) < 45)
+    uint32_t roll = esp_random() % 100;
+    if (roll < 40)
     {
+        /* Pensamiento autónomo con prosodia R2-D2/M-O */
         robot_ai_speak(AI_CONTEXT_IDLE_EXPLORE, 3400);
+    }
+    else if (roll < 62 && energy >= 45)
+    {
+        /* Silbido alegre espontáneo cuando está descansado */
+        robot_audio_play_effect(EFFECT_WHISTLE);
+    }
+    else if (roll < 78 && next_mood == EYES_STATE_CURIOUS)
+    {
+        /* Doble tono interrogativo estilo M-O al observar alrededor */
+        robot_audio_play_effect(EFFECT_CURIOUS);
     }
 }
 
@@ -939,7 +945,6 @@ void robot_life_wakeup(void)
         xTimerStop(sleep_delay_timer, 0);
     if (night_nod_timer)
         xTimerStop(night_nod_timer, 0);
-
     if (is_radar_standby)
     {
         is_radar_standby = false;
@@ -953,7 +958,6 @@ void robot_life_wakeup(void)
     waiting_next_round = false;
     in_encounter_range = false;
     current_encounter_phase = PROXIMITY_PHASE_SOLO;
-
     if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
         robot_network_set_enabled(true);
 }

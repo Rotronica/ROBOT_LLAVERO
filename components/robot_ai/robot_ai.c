@@ -1,14 +1,21 @@
 /**
  * @file robot_ai.c
  * @brief Cerebro evolutivo de Ignacio con banco de expresiones cortas de lectura rápida,
- *        selector anti-repetición estilo micro-gestos y consolidación de hábitos en 48 bytes.
+ *        selector anti-repetición estilo micro-gestos, prosodia vocal R2-D2/M-O y
+ *        consolidación de hábitos diarios en 48 bytes de NVS.
  *
- * REGLAS DE LEGIBILIDAD EN OLED (`91x14 px` en franja amarilla):
- * - Cada intervención muestra UNA sola idea corta (`<= 20 caracteres`) para que pueda
- *   leerse completa sin cortes ni superposiciones.
- * - Usa únicamente ASCII estándar (sin `¡`, `¿`, `ñ` ni tildes) para evitar cuadros `[]`
- *   en la fuente `Montserrat 12` de LVGL.
- * - Garantiza que dos toques consecutivos nunca muestren la misma frase.
+ * REGLAS DE LEGIBILIDAD EN OLED (`91x15 px` en franja amarilla, LVGL Montserrat 12):
+ * - Cada intervención muestra UNA sola idea corta (`<= 20 caracteres` efectivos) para
+ *   lectura rápida sin cortes abruptos.
+ * - Usa únicamente ASCII estándar (sin `¡`, `¿`, `ñ` ni tildes) para evitar cuadros `[]`.
+ * - Garantiza que dos intervenciones consecutivas del mismo contexto nunca repitan frase.
+ *
+ * ARQUITECTURA DE AUDIO INTEGRADA:
+ * - Nivel 1 (Cachorro): Sin texto en pantalla; balbucea con prosodia aguda R2-D2/M-O
+ *   (`robot_audio_speak_r2d2(NULL, 1)`) o emite gruñido (`EFFECT_ANGRY`) de noche.
+ * - Niveles 2 al 4: Muestra texto evolutivo (con nombre del dueño desde Nivel 3) y
+ *   acompaña con prosodia dinámica R2-D2/M-O o efectos específicos de alarma/protesta,
+ *   evitando pisar los efectos musicales propios de las caricias (`HAPPY`, `LOVE`, `DIZZY`).
  */
 
 #include "robot_ai.h"
@@ -25,10 +32,14 @@
 
 static const char *TAG = "ROBOT_AI";
 
+/* ============================================================================
+ * CONSTANTES DE PERSISTENCIA NVS (48 BYTES EXACTOS)
+ * ============================================================================ */
 #define NVS_AI_NS          "ignacio_ai"
 #define NVS_AI_KEY_BLOB    "brain_v1"
-#define BRAIN_MAGIC        0x49474E31UL
-#define AUTOSAVE_PERIOD_S  600
+#define BRAIN_MAGIC        0x49474E31UL  /**< Firma 'IGN1' para validar integridad */
+#define AUTOSAVE_PERIOD_S  600           /**< Autoguardado cada 10 minutos */
+#define MAX_SPEECH_CTX     12            /**< Número total de contextos `ai_speech_context_t` */
 
 typedef struct __attribute__((packed))
 {
@@ -49,11 +60,14 @@ static uint8_t today_activity[24] = {0};
 static bool brain_dirty = false;
 static uint32_t secs_since_save = 0;
 
-/* Guarda el índice de la última frase usada por contexto para no repetir en toques seguidos */
-static uint8_t last_idx_per_ctx[12] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+/** @brief Índice de la última frase emitida por contexto (`0xFF` = sin historial). */
+static uint8_t last_idx_per_ctx[MAX_SPEECH_CTX] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+};
 
 /* ============================================================================
- * FRASES CORTAS POR CONTEXTO (1 SOLA IDEA POR TOQUE, SIN SÍMBOLOS INVERTIDOS)
+ * BANCO DE EXPRESIONES CORTAS (ASCII PURO, 1 IDEA POR INTERVENCIÓN)
  * ============================================================================ */
 
 static const char *phrases_happy[] = {
@@ -126,20 +140,24 @@ static const char *phrases_band[] = {
 
 #define ARR_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
-/** @brief Elige un índice aleatorio distinto al anterior (`last_idx`) para evitar repetición. */
+/**
+ * @brief Selecciona un índice pseudoaleatorio garantizando no repetir el anterior.
+ */
 static uint8_t pick_non_repeating(uint8_t count, uint8_t *last_idx)
 {
     if (count <= 1)
         return 0;
+
     uint8_t idx = (uint8_t)(esp_random() % count);
     if (idx == *last_idx)
         idx = (uint8_t)((idx + 1) % count);
+
     *last_idx = idx;
     return idx;
 }
 
 /* ============================================================================
- * PERSISTENCIA NVS Y CONSOLIDACIÓN DIARIA
+ * PERSISTENCIA NVS Y PODA EXPONENCIAL DE HÁBITOS DIARIOS
  * ============================================================================ */
 
 static void save_brain_to_nvs(void)
@@ -168,6 +186,7 @@ static void consolidate_daily_routines(int current_yday)
         today_activity[h] = 0;
     }
 
+    /* Leve decaimiento diario si no hubo interacción, manteniendo piso mínimo */
     if (brain.bond_score > 50)
         brain.bond_score -= 3;
 
@@ -176,7 +195,7 @@ static void consolidate_daily_routines(int current_yday)
 }
 
 /* ============================================================================
- * API PÚBLICA
+ * API PÚBLICA DE CEREBRO EVOLUTIVO Y LENGUAJE
  * ============================================================================ */
 
 void robot_ai_init(void)
@@ -204,7 +223,7 @@ void robot_ai_init(void)
         if (robot_ai_is_night_sleep_hours())
         {
             eyes_ui_set_state(EYES_STATE_ANGRY);
-            robot_audio_play_effect(EFFECT_CRY);
+            /* `robot_ai_speak` dispara `EFFECT_ANGRY` y la frase de protesta */
             robot_ai_speak(AI_CONTEXT_ANGRY_NIGHT, 3500);
         }
         else if (brain.last_seen_epoch > 1700000000)
@@ -329,19 +348,37 @@ eyes_state_t robot_ai_choose_autonomous_mood(void)
 void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
 {
     uint8_t lvl = robot_ai_get_level();
+    bool is_study_ctx = (ctx == AI_CONTEXT_STUDY_START ||
+                         ctx == AI_CONTEXT_STUDY_EYE20 ||
+                         ctx == AI_CONTEXT_STUDY_DONE);
 
-    /* Nivel 1 (Cachorro): Sin texto en pantalla; solo se expresa con ojos y efectos sonoros */
-    if (lvl <= 1 && ctx != AI_CONTEXT_STUDY_START && ctx != AI_CONTEXT_STUDY_EYE20 && ctx != AI_CONTEXT_STUDY_DONE)
+    /* ------------------------------------------------------------------------
+     * 1. MODO CACHORRO (NIVEL 1):
+     *    No muestra texto en pantalla (salvo alertas útiles de Estudio/Pomodoro),
+     *    pero sí emite balbuceos agudos R2-D2/M-O o gruñido nocturno.
+     * ------------------------------------------------------------------------ */
+    if (lvl <= 1 && !is_study_ctx)
     {
+        if (ctx == AI_CONTEXT_ANGRY_NIGHT)
+        {
+            robot_audio_play_effect(EFFECT_ANGRY);
+        }
+        else if (ctx == AI_CONTEXT_GREETING_BACK || ctx == AI_CONTEXT_IDLE_EXPLORE)
+        {
+            robot_audio_speak_r2d2(NULL, lvl);
+        }
         return;
     }
 
+    /* ------------------------------------------------------------------------
+     * 2. CONSTRUCCIÓN DE TEXTO EVOLUTIVO (NIVELES 2 AL 4 Y MODO ESTUDIO)
+     * ------------------------------------------------------------------------ */
     char owner[16] = {0};
     web_portal_get_owner_name(owner, sizeof(owner));
     bool use_owner = (owner[0] != '\0' && lvl >= 3);
 
     char msg[48] = {0};
-    uint8_t *hist = &last_idx_per_ctx[(ctx < 12) ? ctx : 0];
+    uint8_t *hist = &last_idx_per_ctx[(ctx < MAX_SPEECH_CTX) ? ctx : 0];
 
     switch (ctx)
     {
@@ -430,8 +467,36 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
 
     eyes_ui_say(msg, duration_ms);
 
-    if (ctx == AI_CONTEXT_IDLE_EXPLORE || ctx == AI_CONTEXT_GREETING_BACK)
+    /* ------------------------------------------------------------------------
+     * 3. ACOPLAMIENTO DE AUDIO CONTEXTUAL (SIN SOLAPAR EFECTOS DE CARICIA)
+     * ------------------------------------------------------------------------ */
+    switch (ctx)
     {
-        robot_audio_play_effect(EFFECT_CLICK);
+    case AI_CONTEXT_ANGRY_NIGHT:
+        robot_audio_play_effect(EFFECT_ANGRY);
+        break;
+
+    case AI_CONTEXT_STUDY_EYE20:
+        robot_audio_play_effect(EFFECT_EYE20_CHIME);
+        break;
+
+    case AI_CONTEXT_STUDY_DONE:
+        robot_audio_play_effect(EFFECT_STUDY_ALARM);
+        break;
+
+    case AI_CONTEXT_GREETING_BACK:
+    case AI_CONTEXT_IDLE_EXPLORE:
+    case AI_CONTEXT_STUDY_START:
+        robot_audio_speak_r2d2(msg, lvl);
+        break;
+
+    case AI_CONTEXT_SLEEPY:
+        /* En reposo nocturno/diurno solo habla con R2-D2 si aún no arrancó el ronquido */
+         robot_audio_speak_r2d2(msg, lvl);
+
+    default:
+        /* CARESS_HAPPY, CARESS_LOVE, DIZZY_TICKLES y BAND_MEET ya disparan su
+         * propio efecto musical o canción desde `robot_life.c`. */
+        break;
     }
 }
