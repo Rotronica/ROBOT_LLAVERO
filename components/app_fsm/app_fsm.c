@@ -291,5 +291,6 @@ void app_fsm_force_eyes_state(void)
     state = APP_STATE_IGNACIO;
     eyes_ui_show();
     eyes_ui_set_state(EYES_STATE_NEUTRAL);
+    eyes_ui_set_drowsy(false);
     robot_life_resume();
 }

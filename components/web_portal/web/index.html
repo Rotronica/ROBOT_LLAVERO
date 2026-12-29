@@ -49,7 +49,51 @@
     header p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
 
     /* =========================================================================
-     * 2. PESTAÑAS DE NAVEGACIÓN (Ajustes de Usuario vs Consola Dev ~)
+     * 2. TARJETA DE ESTADO EVOLUTIVO (Nivel, Puntos de Vínculo y Edad)
+     * ========================================================================= */
+    .stats-card {
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 14px;
+    }
+
+    .stats-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .stats-sub {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    .progress-bar {
+      width: 100%;
+      height: 8px;
+      background: #1e293b;
+      border-radius: 99px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 4%;
+      background: linear-gradient(90deg, #f59e0b, #10b981);
+      transition: width 0.4s ease;
+    }
+
+    /* =========================================================================
+     * 3. PESTAÑAS DE NAVEGACIÓN (Ajustes de Usuario vs Consola Dev ~)
      * ========================================================================= */
     .tabs {
       display: grid;
@@ -81,7 +125,7 @@
     .panel.active { display: block; }
 
     /* =========================================================================
-     * 3. FORMULARIOS, INPUTS Y BOTONES
+     * 4. FORMULARIOS, INPUTS Y BOTONES
      * ========================================================================= */
     .section-title {
       font-size: 11px;
@@ -191,7 +235,7 @@
     }
 
     /* =========================================================================
-     * 4. ESTILOS DE CONSOLA DE DESARROLLADOR (~)
+     * 5. ESTILOS DE CONSOLA DE DESARROLLADOR (~)
      * ========================================================================= */
     .console-out {
       background: var(--term-bg);
@@ -253,6 +297,21 @@
       <h1 id="headerName">Ignacio</h1>
       <p>Portal de Configuracion &amp; Consola Dev</p>
     </header>
+
+    <!-- Tarjeta en vivo de Nivel, Puntos de Vínculo y Edad de Ignacio -->
+    <div class="stats-card">
+      <div class="stats-top">
+        <span id="uiLevelTitle">Nivel 1 &middot; Cachorro</span>
+        <span id="uiBondText">40 / 1000 pts</span>
+      </div>
+      <div class="progress-bar">
+        <div class="progress-fill" id="uiBondBar"></div>
+      </div>
+      <div class="stats-sub">
+        <span id="uiAgeText">Tiempo despierto: 0 min</span>
+        <span id="uiNextLvl">Sig. nivel: 140 pts</span>
+      </div>
+    </div>
 
     <!-- Selector superior de pestañas -->
     <div class="tabs">
@@ -363,7 +422,7 @@
   </div>
 
   <!-- =========================================================================
-       5. LÓGICA JAVASCRIPT (Peticiones HTTP GET/POST y Terminal)
+       6. LÓGICA JAVASCRIPT (Peticiones HTTP GET/POST y Terminal)
        ========================================================================= -->
   <script>
     /* Cambia entre la pestaña de Ajustes y la pestaña de Consola Dev */
@@ -372,6 +431,9 @@
       document.getElementById('tabDev').classList.toggle('active', tab === 'dev');
       document.getElementById('panelUser').classList.toggle('active', tab === 'user');
       document.getElementById('panelDev').classList.toggle('active', tab === 'dev');
+
+      /* Al volver a Ajustes, refresca la tarjeta de Nivel/Puntos por si se usó `ai_bond` */
+      if (tab === 'user') loadConfigAndStats();
     }
 
     /* Actualiza el encabezado dinámico conservando siempre "Ignacio" */
@@ -398,23 +460,43 @@
     setInterval(updateClock, 1000);
     updateClock();
 
-    /* Al abrir la página, consulta GET /api/config para rellenar valores guardados en NVS */
-    fetch('/api/config')
-      .then(r => r.json())
-      .then(data => {
-        if (data.owner) document.getElementById('owner').value = data.owner;
-        if (data.nick) {
-          nickInput.value = data.nick;
-          headerName.textContent = 'Ignacio "' + data.nick + '"';
-        }
-        if (data.ssid) document.getElementById('ssid').value = data.ssid;
-        if (data.focus) document.getElementById('focus').value = data.focus;
-        if (data.brk) document.getElementById('brk').value = data.brk;
-        document.getElementById('eye20').checked = (data.eye20 === 1);
-        if (data.sleep) document.getElementById('sleep').value = data.sleep;
-        if (data.wake) document.getElementById('wake').value = data.wake;
-      })
-      .catch(() => {});
+    /* Actualiza visualmente la tarjeta superior de Nivel, Puntos y Edad */
+    function renderStatsCard(level, bond, age) {
+      const lvlNames = ['', 'Cachorro', 'Conocido', 'Amigo Fiel', 'Companero Inseparable'];
+      const lvlNext  = [0, 140, 350, 650, 1000];
+      const lv = level || 1;
+      const bd = bond || 0;
+      const ag = age || 0;
+
+      document.getElementById('uiLevelTitle').textContent = 'Nivel ' + lv + ' \u00B7 ' + (lvlNames[lv] || '');
+      document.getElementById('uiBondText').textContent = bd + ' / 1000 pts';
+      document.getElementById('uiBondBar').style.width = Math.min(100, Math.round((bd / 1000) * 100)) + '%';
+      document.getElementById('uiAgeText').textContent = 'Tiempo despierto: ' + ag + ' min';
+      document.getElementById('uiNextLvl').textContent = (lv < 4) ? ('Sig. nivel: ' + lvlNext[lv] + ' pts') : 'Nivel Maximo';
+    }
+
+    /* Consulta GET /api/config para rellenar el formulario y las estadísticas de IA */
+    function loadConfigAndStats() {
+      fetch('/api/config')
+        .then(r => r.json())
+        .then(data => {
+          renderStatsCard(data.level, data.bond, data.age);
+
+          if (data.owner) document.getElementById('owner').value = data.owner;
+          if (data.nick) {
+            nickInput.value = data.nick;
+            headerName.textContent = 'Ignacio "' + data.nick + '"';
+          }
+          if (data.ssid) document.getElementById('ssid').value = data.ssid;
+          if (data.focus) document.getElementById('focus').value = data.focus;
+          if (data.brk) document.getElementById('brk').value = data.brk;
+          document.getElementById('eye20').checked = (data.eye20 === 1);
+          if (data.sleep) document.getElementById('sleep').value = data.sleep;
+          if (data.wake) document.getElementById('wake').value = data.wake;
+        })
+        .catch(() => {});
+    }
+    loadConfigAndStats();
 
     /* Envía el formulario completo a POST /api/save */
     document.getElementById('cfgForm').addEventListener('submit', function(e) {
@@ -463,6 +545,7 @@
           if (res.ok) {
             statusEl.style.color = '#f59e0b';
             statusEl.textContent = 'Vinculo reiniciado desde cero.';
+            loadConfigAndStats();
           }
         });
     });

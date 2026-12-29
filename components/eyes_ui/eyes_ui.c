@@ -390,4 +390,49 @@ void eyes_ui_clear_speech(void)
 
     display_unlock();
 }
+static bool is_drowsy_mode = false;
+static lv_timer_t *drowsy_enforce_timer = NULL;
+
+static void drowsy_enforce_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!is_drowsy_mode || !lid_l || !lid_r)
+        return;
+
+    /* Mantiene ambos párpados caídos (ojos chinos) incluso después de un parpadeo */
+    lv_obj_set_style_transform_rotation(lid_l, 0, 0);
+    lv_obj_set_style_transform_rotation(lid_r, 0, 0);
+    lv_obj_set_pos(lid_l, -(LID_W - EYE_W) / 2, -2);
+    lv_obj_set_pos(lid_r, -(LID_W - EYE_W) / 2, -2);
+}
+
+void eyes_ui_set_drowsy(bool drowsy)
+{
+    is_drowsy_mode = drowsy;
+    if (!lid_l || !lid_r)
+        return;
+    if (!display_lock())
+        return;
+
+    if (!drowsy_enforce_timer)
+    {
+        drowsy_enforce_timer = lv_timer_create(drowsy_enforce_cb, 200, NULL);
+    }
+
+    if (drowsy)
+    {
+        drowsy_enforce_cb(NULL);
+        lv_timer_resume(drowsy_enforce_timer);
+    }
+    else
+    {
+        lv_timer_pause(drowsy_enforce_timer);
+        lv_obj_set_pos(lid_l, -(LID_W - EYE_W) / 2, -LID_H - 4);
+        lv_obj_set_pos(lid_r, -(LID_W - EYE_W) / 2, -LID_H - 4);
+    }
+
+    display_unlock();
+}
+
+
 

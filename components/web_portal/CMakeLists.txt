@@ -7,4 +7,5 @@ idf_component_register(SRCS "web_portal.c"
                                 robot_network
                                 option_portal_ui
                                 robot_settings_nvs
-                                dev_console)
+                                dev_console
+                                robot_ai)

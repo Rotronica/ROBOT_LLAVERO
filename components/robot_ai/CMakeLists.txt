@@ -4,4 +4,5 @@ idf_component_register(SRCS "robot_ai.c"
                                 esp_timer 
                                 robot_time 
                                 web_portal 
-                                eyes_ui)
+                                eyes_ui
+                                robot_audio)

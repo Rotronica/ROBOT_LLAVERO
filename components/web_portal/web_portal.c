@@ -18,6 +18,7 @@
 #include "robot_network.h"
 #include "robot_settings_nvs.h"
 #include "dev_console.h"
+#include "robot_ai.h"
 
 #include "esp_wifi.h"
 #include "esp_event.h"
@@ -332,14 +333,21 @@ static esp_err_t handle_config_get(httpd_req_t *req)
     uint16_t sleep_min = load_u16_nvs(NVS_KEY_SLEEP_MIN, 22 * 60 + 30);
     uint16_t wake_min  = load_u16_nvs(NVS_KEY_WAKE_MIN, 7 * 60);
 
-    char json[340];
+    uint16_t bond = 40;
+    uint32_t awake_mins = 0;
+    uint8_t level = 1;
+    robot_ai_get_stats(&bond, &awake_mins, &level);
+
+    char json[400];
     snprintf(json, sizeof(json),
              "{\"nick\":\"%s\",\"owner\":\"%s\",\"ssid\":\"%s\",\"focus\":%u,\"brk\":%u,\"eye20\":%u,"
-             "\"sleep\":\"%02u:%02u\",\"wake\":\"%02u:%02u\"}",
+             "\"sleep\":\"%02u:%02u\",\"wake\":\"%02u:%02u\","
+             "\"level\":%u,\"bond\":%u,\"age\":%lu}",
              esc_nick, esc_owner, esc_ssid,
              (unsigned)focus_min, (unsigned)break_min, (unsigned)eye_brk,
              (unsigned)(sleep_min / 60), (unsigned)(sleep_min % 60),
-             (unsigned)(wake_min / 60), (unsigned)(wake_min % 60));
+             (unsigned)(wake_min / 60), (unsigned)(wake_min % 60),
+             (unsigned)level, (unsigned)bond, (unsigned long)awake_mins);
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
@@ -412,9 +420,16 @@ static esp_err_t handle_save_post(httpd_req_t *req)
             settimeofday(&tv, NULL);
             setenv("TZ", "BOT4", 1); /* Zona horaria Bolivia (UTC-4) */
             tzset();
+            /* Guardar respaldo en NVS ("last_epoch") usando nvs_set_u32 */
+            nvs_handle_t h;
+            if (nvs_open(NVS_PORTAL_NS, NVS_READWRITE, &h) == ESP_OK)
+            {
+                nvs_set_u32(h, "last_epoch", (uint32_t)phone_epoch);
+                nvs_commit(h);
+                nvs_close(h);
+            }
         }
     }
-
     option_portal_ui_set_status("Datos guardados!");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
@@ -455,7 +470,7 @@ static esp_err_t handle_reset_bond_post(httpd_req_t *req)
         nvs_commit(h);
         nvs_close(h);
     }
-
+    robot_ai_set_bond_for_test(40);
     option_portal_ui_set_status("Vinculo reiniciado");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);

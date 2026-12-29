@@ -71,3 +71,8 @@ void eyes_ui_say(const char *text, uint32_t duration_ms);
  * @brief Borra inmediatamente cualquier mensaje visible en la franja amarilla.
  */
 void eyes_ui_clear_speech(void);
+/**
+ * @brief Activa o desactiva el filtro visual de "ojos chinos / soñolientos"
+ *        bajando ambos párpados superiores hasta cubrir la mitad de los ojos.
+ */
+void eyes_ui_set_drowsy(bool drowsy);
