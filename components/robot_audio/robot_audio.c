@@ -1,7 +1,8 @@
 /**
  * @file robot_audio.c
- * @brief Implementación del controlador de audio, reproductor de partituras y
- *        sintetizador vocal dinámico estilo R2-D2 / M-O (WALL-E).
+ * @brief Implementación del controlador de audio, selector aleatorio anti-repetición
+ *        de variantes (`audio_effects.h`) y sintetizador vocal dinámico estilo
+ *        R2-D2 / M-O (WALL-E) sincronizado con la lectura del texto en pantalla.
  */
 
 #include "robot_audio.h"
@@ -18,8 +19,53 @@
 static const char *TAG = "ROBOT_AUDIO";
 static bool audio_enabled = true;
 
-/** @brief Buffer en RAM para sintetizar secuencias silábicas R2-D2 / M-O en tiempo real. */
-static sound_note_t dynamic_voice_buf[18];
+/** @brief Total de efectos en `audio_effect_t` (`EFFECT_STARTUP` .. `EFFECT_EYE20_CHIME`). */
+#define AUDIO_EFFECT_COUNT 17
+
+/** @brief Historial de la última variante reproducida por efecto (`0xFF` = sin historial). */
+static uint8_t last_variant_per_effect[AUDIO_EFFECT_COUNT] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+};
+
+/**
+ * @brief Buffer en RAM para sintetizar frases silábicas R2-D2 / M-O en tiempo real.
+ *        56 notas permiten hasta 13 sílabas completas (~1.8 a 2.7 segundos),
+ *        acompañando el tiempo de lectura del texto en la franja amarilla.
+ */
+#define VOICE_BUF_MAX_NOTES 56
+static sound_note_t dynamic_voice_buf[VOICE_BUF_MAX_NOTES];
+
+/* ============================================================================
+ * SELECTOR ALEATORIO ANTI-REPETICIÓN DE VARIANTES
+ * ============================================================================ */
+
+/**
+ * @brief Elige una variante aleatoria distinta a la última reproducida para ese efecto
+ *        y la envía al motor `sound_engine` de forma no bloqueante.
+ */
+static void play_random_variant(audio_effect_t effect,
+                                const sound_variant_t *variants,
+                                uint8_t count)
+{
+    if (!variants || count == 0)
+        return;
+
+    uint8_t idx = 0;
+    if (count > 1)
+    {
+        idx = (uint8_t)(esp_random() % count);
+        if (effect < AUDIO_EFFECT_COUNT && idx == last_variant_per_effect[effect])
+        {
+            idx = (uint8_t)((idx + 1) % count);
+        }
+    }
+
+    if (effect < AUDIO_EFFECT_COUNT)
+        last_variant_per_effect[effect] = idx;
+
+    sound_engine_play(variants[idx].notes, variants[idx].len);
+}
 
 /* ============================================================================
  * INICIALIZACIÓN Y CONTROL GLOBAL
@@ -51,7 +97,7 @@ bool robot_audio_is_enabled(void)
 }
 
 /* ============================================================================
- * REPRODUCCIÓN DE EFECTOS PREDEFINIDOS (`audio_effects.h`)
+ * REPRODUCCIÓN DE EFECTOS CON VARIANTES ALEATORIAS (`audio_effects.h`)
  * ============================================================================ */
 
 void robot_audio_play_effect(audio_effect_t effect)
@@ -61,23 +107,63 @@ void robot_audio_play_effect(audio_effect_t effect)
 
     switch (effect)
     {
-    case EFFECT_STARTUP:     sound_engine_play(fx_startup_notes,     FX_LEN(fx_startup_notes));     break;
-    case EFFECT_CLICK:       sound_engine_play(fx_click_notes,       FX_LEN(fx_click_notes));       break;
-    case EFFECT_OK:          sound_engine_play(fx_ok_notes,          FX_LEN(fx_ok_notes));          break;
-    case EFFECT_CRY:         sound_engine_play(fx_cry_notes,         FX_LEN(fx_cry_notes));         break;
-    case EFFECT_SLEEP:       sound_engine_play(fx_sleep_notes,       FX_LEN(fx_sleep_notes));       break;
-    case EFFECT_HAPPY_1:     sound_engine_play(fx_happy_1_notes,     FX_LEN(fx_happy_1_notes));     break;
-    case EFFECT_HAPPY_2:     sound_engine_play(fx_happy_2_notes,     FX_LEN(fx_happy_2_notes));     break;
-    case EFFECT_HAPPY_3:     sound_engine_play(fx_happy_3_notes,     FX_LEN(fx_happy_3_notes));     break;
-    case EFFECT_LOVE:        sound_engine_play(fx_love_notes,        FX_LEN(fx_love_notes));        break;
-    case EFFECT_NEUTRAL:     sound_engine_play(fx_neutral_notes,     FX_LEN(fx_neutral_notes));     break;
-    case EFFECT_DIZZY:       sound_engine_play(fx_dizzy_notes,       FX_LEN(fx_dizzy_notes));       break;
-    case EFFECT_WAKEUP:      sound_engine_play(fx_wakeup_notes,      FX_LEN(fx_wakeup_notes));      break;
-    case EFFECT_ANGRY:       sound_engine_play(fx_angry_notes,       FX_LEN(fx_angry_notes));       break;
-    case EFFECT_CURIOUS:     sound_engine_play(fx_curious_notes,     FX_LEN(fx_curious_notes));     break;
-    case EFFECT_WHISTLE:     sound_engine_play(fx_whistle_notes,     FX_LEN(fx_whistle_notes));     break;
-    case EFFECT_STUDY_ALARM: sound_engine_play(fx_study_alarm_notes, FX_LEN(fx_study_alarm_notes)); break;
-    case EFFECT_EYE20_CHIME: sound_engine_play(fx_eye20_chime_notes, FX_LEN(fx_eye20_chime_notes)); break;
+    /* 1. Sistema e Interfaz (deterministas / 2 variantes en OK) */
+    case EFFECT_STARTUP:
+        sound_engine_play(fx_startup_notes, FX_LEN(fx_startup_notes));
+        break;
+    case EFFECT_CLICK:
+        sound_engine_play(fx_click_notes, FX_LEN(fx_click_notes));
+        break;
+    case EFFECT_OK:
+        play_random_variant(effect, fx_ok_vars, FX_LEN(fx_ok_vars));
+        break;
+
+    /* 2. Emocionales y Vocales R2-D2 / M-O (6 variantes anti-repetición cada uno) */
+    case EFFECT_CRY:
+        play_random_variant(effect, fx_cry_vars, FX_LEN(fx_cry_vars));
+        break;
+    case EFFECT_SLEEP:
+        play_random_variant(effect, fx_sleep_vars, FX_LEN(fx_sleep_vars));
+        break;
+    case EFFECT_HAPPY_1:
+        play_random_variant(effect, fx_happy_1_vars, FX_LEN(fx_happy_1_vars));
+        break;
+    case EFFECT_HAPPY_2:
+        play_random_variant(effect, fx_happy_2_vars, FX_LEN(fx_happy_2_vars));
+        break;
+    case EFFECT_HAPPY_3:
+        play_random_variant(effect, fx_happy_3_vars, FX_LEN(fx_happy_3_vars));
+        break;
+    case EFFECT_LOVE:
+        play_random_variant(effect, fx_love_vars, FX_LEN(fx_love_vars));
+        break;
+    case EFFECT_NEUTRAL:
+        play_random_variant(effect, fx_neutral_vars, FX_LEN(fx_neutral_vars));
+        break;
+    case EFFECT_DIZZY:
+        play_random_variant(effect, fx_dizzy_vars, FX_LEN(fx_dizzy_vars));
+        break;
+    case EFFECT_WAKEUP:
+        play_random_variant(effect, fx_wakeup_vars, FX_LEN(fx_wakeup_vars));
+        break;
+    case EFFECT_ANGRY:
+        play_random_variant(effect, fx_angry_vars, FX_LEN(fx_angry_vars));
+        break;
+    case EFFECT_CURIOUS:
+        play_random_variant(effect, fx_curious_vars, FX_LEN(fx_curious_vars));
+        break;
+    case EFFECT_WHISTLE:
+        play_random_variant(effect, fx_whistle_vars, FX_LEN(fx_whistle_vars));
+        break;
+
+    /* 3. Alarmas de Estudio / Descanso Visual (3 variantes anti-repetición) */
+    case EFFECT_STUDY_ALARM:
+        play_random_variant(effect, fx_study_alarm_vars, FX_LEN(fx_study_alarm_vars));
+        break;
+    case EFFECT_EYE20_CHIME:
+        play_random_variant(effect, fx_eye20_vars, FX_LEN(fx_eye20_vars));
+        break;
+
     default:
         break;
     }
@@ -92,60 +178,96 @@ void robot_audio_speak_r2d2(const char *text, uint8_t level)
     if (!audio_enabled)
         return;
 
-    uint8_t syllables = 3;
+    uint8_t syllables = 7;
     bool is_question = false;
     bool is_exclaim = false;
 
     if (text && text[0] != '\0')
     {
+        /* Ignora espacios finales de relleno usados para scroll en OLED */
         size_t len = strlen(text);
-        syllables = (uint8_t)(len / 4U);
-        if (syllables < 3) syllables = 3;
-        if (syllables > 6) syllables = 6;
+        while (len > 0 && text[len - 1] == ' ')
+            len--;
+
+        /* Escala entre 7 y 12 sílabas (~1.8 s a 2.7 s) para acompañar el texto en pantalla */
+        syllables = (uint8_t)((len * 2U) / 3U);
+        if (syllables < 7)  syllables = 7;
+        if (syllables > 12) syllables = 12;
 
         is_question = (strchr(text, '?') != NULL);
         is_exclaim  = (strchr(text, '!') != NULL);
     }
     else
     {
-        /* Nivel 1 (sin texto): gorjeos espontáneos de 2 a 4 sílabas */
-        syllables = (uint8_t)(2 + (esp_random() % 3));
-        is_question = ((esp_random() % 100) < 40);
+        /* Nivel 1 (sin texto): parloteo expresivo de 5 a 8 sílabas (~1.3 s a 1.9 s) */
+        syllables = (uint8_t)(5 + (esp_random() % 4));
+        is_question = ((esp_random() % 100) < 45);
     }
 
-    /* Escala pentatónica brillante estilo M-O / R2-D2 */
-    static const uint16_t mo_scale[] = {659, 740, 880, 988, 1175, 1318, 1480};
-    uint8_t scale_len = sizeof(mo_scale) / sizeof(mo_scale[0]);
+    /* Escala brillante estilo R2-D2 / M-O (Mi5 a Sol6) */
+    static const uint16_t mo_scale[] = {659, 740, 831, 988, 1109, 1318, 1480, 1661};
+    const uint8_t scale_len = (uint8_t)(sizeof(mo_scale) / sizeof(mo_scale[0]));
 
     uint8_t idx = 0;
-    uint16_t base_shift = (level <= 1) ? 120 : 0; /* Nivel 1 suena más agudo/cachorro */
+    /* Nivel 1 suena más agudo/cachorro; Niveles 3-4 usan registro más cálido */
+    uint16_t base_shift = (level <= 1) ? 140 : ((level == 2) ? 60 : 0);
 
-    for (uint8_t s = 0; s < syllables && (idx + 3) < 18; s++)
+    for (uint8_t s = 0; s < syllables && (idx + 4) < VOICE_BUF_MAX_NOTES; s++)
     {
-        uint16_t f1 = mo_scale[esp_random() % scale_len] + base_shift;
-        uint16_t f2 = mo_scale[esp_random() % scale_len] + base_shift;
+        uint8_t p_idx = (uint8_t)(esp_random() % scale_len);
+        uint32_t contour = esp_random() % 3; /* 0=glissando sube, 1=glissando baja, 2=trino M-O */
 
-        /* Entonación final según signo de puntuación */
+        uint16_t f1, f2, f3;
+        if (contour == 0)
+        {
+            uint8_t i1 = (p_idx > 4) ? 4 : p_idx;
+            f1 = mo_scale[i1] + base_shift;
+            f2 = mo_scale[i1 + 1] + base_shift;
+            f3 = mo_scale[i1 + 3] + base_shift;
+        }
+        else if (contour == 1)
+        {
+            uint8_t i1 = (p_idx < 3) ? 3 : p_idx;
+            f1 = mo_scale[i1] + base_shift;
+            f2 = mo_scale[i1 - 1] + base_shift;
+            f3 = mo_scale[i1 - 3] + base_shift;
+        }
+        else
+        {
+            uint8_t i1 = (p_idx > 5) ? 5 : p_idx;
+            f1 = mo_scale[i1] + base_shift;
+            f2 = mo_scale[i1 + 2] + base_shift;
+            f3 = mo_scale[i1] + base_shift;
+        }
+
         if (s == syllables - 1)
         {
             if (is_question)
             {
                 f1 = 988 + base_shift;
-                f2 = 1480 + base_shift;
+                f2 = 1318 + base_shift;
+                f3 = 1661 + base_shift;
             }
             else if (is_exclaim)
             {
-                f1 = 1318 + base_shift;
-                f2 = 880 + base_shift;
+                f1 = 1480 + base_shift;
+                f2 = 1175 + base_shift;
+                f3 = 1568 + base_shift;
             }
         }
 
-        uint16_t dur1 = (uint16_t)(28 + (esp_random() % 22));
-        uint16_t dur2 = (uint16_t)(32 + (esp_random() % 28));
+        uint16_t dur1 = (uint16_t)(50 + (esp_random() % 20));
+        uint16_t dur2 = (uint16_t)(55 + (esp_random() % 20));
+        uint16_t dur3 = (uint16_t)(65 + (esp_random() % 25));
 
         dynamic_voice_buf[idx++] = (sound_note_t){f1, dur1};
         dynamic_voice_buf[idx++] = (sound_note_t){f2, dur2};
-        dynamic_voice_buf[idx++] = (sound_note_t){0, (uint16_t)(20 + (esp_random() % 25))};
+        dynamic_voice_buf[idx++] = (sound_note_t){f3, dur3};
+
+        uint16_t gap = (s == syllables - 1)
+                           ? 180
+                           : (uint16_t)(55 + (esp_random() % 45));
+        dynamic_voice_buf[idx++] = (sound_note_t){0, gap};
     }
 
     sound_engine_play(dynamic_voice_buf, idx);
