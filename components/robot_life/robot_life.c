@@ -54,6 +54,7 @@ static const char *TAG = "ROBOT_LIFE";
  * CONSTANTES DE TIEMPO Y PARÁMETROS ORGÁNICOS
  * ============================================================================ */
 #define HEARTBEAT_TICK_MS        30000  /**< Ciclo vital de 30 s (metabolismo diurno y autoguardado) */
+#define ENERGY_DECAY_PER_TICK    18     /**< Desde 85, sueño diurno en ~2.5 min sin interacciones */
 #define BAND_IDLE_TIMEOUT_TICKS  20     /**< 10 min sin compañeros en Modo Encuentro -> auto-apaga radio */
 #define REACTION_HOLD_MS         3400   /**< Duración base de expresión reactiva diurna */
 #define NIGHT_DROWSY_HOLD_MS     80000  /**< Tiempo despierto de noche antes de dormirse (80 s = 1m20s) */
@@ -415,7 +416,7 @@ static void study_sec_timer_cb(TimerHandle_t xTimer)
         else
         {
             eyes_ui_set_drowsy(false);
-            eyes_ui_set_state(EYES_STATE_HAPPY);
+            eyes_ui_set_state(EYES_STATE_EXCITED);
             /* `robot_ai_speak` dispara la fanfarria `EFFECT_STUDY_ALARM` */
             robot_ai_speak(AI_CONTEXT_STUDY_DONE, 5000);
         }
@@ -591,7 +592,9 @@ static void ai_heartbeat_timer_cb(TimerHandle_t xTimer)
     }
 
     /* Metabolismo diurno natural */
-    energy = (energy > 6) ? (energy - 6) : 0;
+    energy = (energy > ENERGY_DECAY_PER_TICK)
+                 ? (energy - ENERGY_DECAY_PER_TICK)
+                 : 0;
     affection = (affection > 4) ? (affection - 4) : 10;
     curiosity = (uint8_t)(30 + (esp_random() % 65));
 
@@ -626,14 +629,15 @@ static void ai_heartbeat_timer_cb(TimerHandle_t xTimer)
     if (roll < 40)
     {
         /* Todo pensamiento autónomo que suena también muestra texto coherente con los ojos. */
-        robot_ai_speak((next_mood == EYES_STATE_HAPPY || next_mood == EYES_STATE_EXCITED)
+        robot_ai_speak((next_mood == EYES_STATE_EXCITED)
                            ? AI_CONTEXT_CARESS_HAPPY
                            : AI_CONTEXT_IDLE_EXPLORE,
                        5000);
     }
     else if (roll < 62 && energy >= 45)
     {
-        eyes_ui_set_state(EYES_STATE_HAPPY);
+        /* HAPPY queda reservado para las celebraciones únicas de evolución. */
+        eyes_ui_set_state(EYES_STATE_CURIOUS);
         robot_ai_speak(AI_CONTEXT_CARESS_HAPPY, 5000);
     }
     else if (roll < 78 && next_mood == EYES_STATE_CURIOUS)
@@ -1037,7 +1041,8 @@ bool robot_life_process_caress(void)
     }
     else
     {
-        eyes_ui_set_state(EYES_STATE_HAPPY);
+        /* HAPPY se reserva al hito; una caricia normal da curiosidad positiva. */
+        eyes_ui_set_state(EYES_STATE_CURIOUS);
         robot_ai_speak(AI_CONTEXT_CARESS_HAPPY, 2800);
     }
     show_pending_evolution_milestone();

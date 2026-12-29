@@ -455,6 +455,7 @@ void robot_ai_init(void)
 
 void robot_ai_record_interaction(uint8_t bond_gain, bool fast_tap)
 {
+    bool evolution_milestone_reached = false;
     if (brain_mutex)
         xSemaphoreTake(brain_mutex, portMAX_DELAY);
     int64_t now_us = esp_timer_get_time();
@@ -470,12 +471,14 @@ void robot_ai_record_interaction(uint8_t bond_gain, bool fast_tap)
         {
             brain.milestone_flags |= MILESTONE_MID_LEVEL_2;
             pending_evolution_milestone = 200U;
+            evolution_milestone_reached = true;
         }
         else if (previous_bond < 600U && brain.bond_score >= 600U &&
                  !(brain.milestone_flags & MILESTONE_MID_LEVEL_3))
         {
             brain.milestone_flags |= MILESTONE_MID_LEVEL_3;
             pending_evolution_milestone = 600U;
+            evolution_milestone_reached = true;
         }
         if (brain.bond_score >= 80)
             brain.milestone_flags |= MILESTONE_FIRST_LINK;
@@ -507,6 +510,8 @@ void robot_ai_record_interaction(uint8_t bond_gain, bool fast_tap)
     brain_dirty = true;
     if (brain_mutex)
         xSemaphoreGive(brain_mutex);
+    if (evolution_milestone_reached)
+        save_brain_to_nvs();
 }
 
 bool robot_ai_take_evolution_milestone(uint16_t *out_bond)
@@ -620,7 +625,7 @@ void robot_ai_get_stats(uint16_t *out_bond, uint32_t *out_awake_mins, uint8_t *o
         xSemaphoreGive(brain_mutex);
     if (out_bond) *out_bond = bond;
     if (out_awake_mins) *out_awake_mins = awake;
-    if (out_level) *out_level = (bond >= 700) ? 4 : (bond >= 300) ? 3 : (bond >= 80) ? 2 : 1;
+    if (out_level) *out_level = (bond >= 700) ? 4 : (bond >= 300) ? 3 : (bond >= 80) ? 2 : 1;    
 }
 
 void robot_ai_set_bond_for_test(uint16_t new_bond)
@@ -694,7 +699,7 @@ eyes_state_t robot_ai_choose_autonomous_mood(void)
     if (robot_ai_is_playful_personality() && (esp_random() % 100U) < 38)
         return EYES_STATE_EXCITED;
     if (hour_habit >= 25)
-        return ((esp_random() % 100) < 70) ? EYES_STATE_CURIOUS : EYES_STATE_HAPPY;
+        return EYES_STATE_CURIOUS;
 
     return ((esp_random() % 100) < 60) ? EYES_STATE_CURIOUS : EYES_STATE_NEUTRAL;
 }
