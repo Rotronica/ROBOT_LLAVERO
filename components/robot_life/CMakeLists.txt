@@ -8,4 +8,5 @@ idf_component_register(SRCS "robot_life.c"
                                 robot_settings_nvs
 				display
                                 robot_ai
+                                robot_time
                                 web_portal)

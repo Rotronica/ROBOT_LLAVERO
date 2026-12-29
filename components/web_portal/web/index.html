@@ -158,10 +158,13 @@
 
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
-    /* Botones rápidos de presets de Estudio / Trabajo */
+    /* Perfiles seleccionables de Pomodoro */
     .preset-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
 
     .preset-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
       padding: 8px;
       border-radius: 8px;
       border: 1px solid var(--border);
@@ -172,6 +175,30 @@
     }
 
     .preset-btn:hover { border-color: var(--accent); }
+    .preset-btn input {
+      appearance: none;
+      flex: 0 0 18px;
+      width: 18px;
+      height: 18px;
+      margin: 0;
+      border: 1px solid var(--muted);
+      border-radius: 3px;
+      background: var(--input-bg);
+      cursor: pointer;
+    }
+    .preset-btn input:checked {
+      border-color: var(--accent);
+      background: var(--accent);
+    }
+    .preset-btn input:checked::after {
+      content: "✓";
+      display: block;
+      color: #20231d;
+      font-size: 14px;
+      font-weight: 800;
+      line-height: 16px;
+      text-align: center;
+    }
 
     .check-row {
       display: flex;
@@ -343,15 +370,17 @@
         <input type="text" id="nick" name="nick" maxlength="12" placeholder="Ej. Jr, Diablito, Choco">
         <input type="hidden" id="focusMode" value="0">
 
-        <!-- Sección Modo Enfoque: Perfiles de Estudio y Trabajo en Escritorio/PC -->
-        <div class="section-title">Modo Enfoque (Estudio y Escritorio / PC)</div>
+        <!-- Sección Modo Pomodoro: selección de perfil -->
+        <div class="section-title">Modo Pomodoro</div>
         <div class="preset-row">
-          <button type="button" class="preset-btn" onclick="applyFocusPreset(25, 5, false, false)">
-            Estudio Clasico (25/5m)
-          </button>
-          <button type="button" class="preset-btn" onclick="applyFocusPreset(50, 10, true, true)">
-            Codigo / Blender (50/10m)
-          </button>
+          <label class="preset-btn">
+            <input type="radio" name="focusProfile" value="0" checked onchange="applyFocusPreset(false)">
+            <span>Estudio</span>
+          </label>
+          <label class="preset-btn">
+            <input type="radio" name="focusProfile" value="1" onchange="applyFocusPreset(true)">
+            <span>Escritorio / PC</span>
+          </label>
         </div>
         <div class="row-2">
           <div>
@@ -472,11 +501,11 @@
       headerName.textContent = n || 'Ignacio';
     });
 
-    /* Rellena automáticamente los minutos de enfoque y descanso según el perfil */
-    function applyFocusPreset(f, b, eye20, isWork) {
-      document.getElementById('focus').value = f;
-      document.getElementById('brk').value = b;
-      document.getElementById('eye20').checked = eye20;
+    /* Aplica los valores iniciales al seleccionar el perfil, manteniendo editable cada campo. */
+    function applyFocusPreset(isWork) {
+      document.getElementById('focus').value = isWork ? 50 : 25;
+      document.getElementById('brk').value = isWork ? 10 : 5;
+      document.getElementById('eye20').checked = isWork;
       document.getElementById('focusMode').value = isWork ? '1' : '0';
     }
 
@@ -516,7 +545,10 @@
             document.getElementById('consoleCaption').textContent = data.robot.toUpperCase() + ' // SOURCE DEV CONSOLE v1.0';
           }
           if (data.company) document.getElementById('companyName').textContent = data.company;
-          if (data.work !== undefined) document.getElementById('focusMode').value = data.work ? '1' : '0';
+          if (data.work !== undefined) {
+            document.getElementById('focusMode').value = data.work ? '1' : '0';
+            document.querySelector('input[name="focusProfile"][value="' + (data.work ? '1' : '0') + '"]').checked = true;
+          }
 
           if (data.owner) document.getElementById('owner').value = data.owner;
           if (data.nick) {
@@ -641,7 +673,10 @@
         body: params.toString()
       })
       .then(r => r.json())
-      .then(res => appendLog(res.out || 'OK'))
+      .then(res => {
+        appendLog(res.out || 'OK');
+        if (/^ai_bond(?:\s|$)/i.test(c)) loadConfigAndStats();
+      })
       .catch(() => appendLog('[Error de red al enviar comando]'));
     }
 

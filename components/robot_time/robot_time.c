@@ -131,25 +131,37 @@ static void ntp_oneshot_task(void *arg)
     sta_cfg.sta.threshold.authmode = (pass[0] != '\0') ? WIFI_AUTH_WPA_WPA2_PSK : WIFI_AUTH_OPEN;
 
     ESP_LOGI(TAG, "Sincronizando SNTP con '%s'...", ssid);
-    esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
-    esp_wifi_connect();
+    esp_err_t wifi_err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (wifi_err == ESP_OK)
+        wifi_err = esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+    if (wifi_err == ESP_OK)
+        wifi_err = esp_wifi_connect();
+    if (wifi_err != ESP_OK)
+        ESP_LOGE(TAG, "No se pudo iniciar conexion Wi-Fi para NTP: %s", esp_err_to_name(wifi_err));
 
-    EventBits_t bits = xEventGroupWaitBits(time_events, BIT_GOT_IP, pdFALSE, pdTRUE,
-                                           pdMS_TO_TICKS(9000));
+    EventBits_t bits = (wifi_err == ESP_OK)
+                           ? xEventGroupWaitBits(time_events, BIT_GOT_IP, pdFALSE, pdTRUE,
+                                                 pdMS_TO_TICKS(15000))
+                           : 0;
 
     if ((bits & BIT_GOT_IP) && !web_portal_is_running())
     {
         esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
-        esp_sntp_setservername(0, "0.south-america.pool.ntp.org");
-        esp_sntp_setservername(1, "pool.ntp.org");
-        esp_sntp_setservername(2, "cloudflare.com");
+        /* CONFIG_LWIP_SNTP_MAX_SERVERS=1: indices 1 y 2 no existen en esta compilacion. */
+        esp_sntp_setservername(0, "pool.ntp.org");
+        esp_sntp_set_sync_mode(SNTP_SYNC_MODE_IMMED);
         sntp_set_time_sync_notification_cb(sntp_sync_notification_cb);
         esp_sntp_init();
 
         xEventGroupWaitBits(time_events, BIT_NTP_SYNCED, pdFALSE, pdTRUE,
-                            pdMS_TO_TICKS(5000));
+                            pdMS_TO_TICKS(15000));
+        if (!ntp_synced_flag)
+            ESP_LOGW(TAG, "Wi-Fi conectado, pero SNTP no respondio; se conserva la hora previa.");
         esp_sntp_stop();
+    }
+    else if (!(bits & BIT_GOT_IP))
+    {
+        ESP_LOGW(TAG, "No se obtuvo IP Wi-Fi; se conserva la hora respaldada en NVS.");
     }
 
     esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, inst_ip);

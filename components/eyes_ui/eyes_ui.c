@@ -18,6 +18,8 @@
 #include "robot_network.h"
 #include "robot_settings_nvs.h"
 
+#include <string.h>
+
 static const char *TAG = "EYES_UI";
 
 /* ============================================================================
@@ -378,7 +380,7 @@ void eyes_ui_create(void)
     lv_label_set_long_mode(lbl_speech, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_font(lbl_speech, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(lbl_speech, lv_color_white(), 0);
-    lv_obj_set_style_anim_duration(lbl_speech, 3200, 0);
+    lv_obj_set_style_anim_duration(lbl_speech, 5200, 0);
     lv_obj_set_hidden(lbl_speech, true);
 
     speech_timer = lv_timer_create(speech_timeout_cb, 3000, NULL);
@@ -424,7 +426,15 @@ void eyes_ui_say(const char *text, uint32_t duration_ms)
     if (!display_lock())
         return;
 
+    size_t text_len = strlen(text);
+    uint32_t scroll_ms = 2800U + (uint32_t)text_len * 130U;
+    if (scroll_ms < 4200U)
+        scroll_ms = 4200U;
+    else if (scroll_ms > 10000U)
+        scroll_ms = 10000U;
+
     lv_label_set_text(lbl_speech, text);
+    lv_obj_set_style_anim_duration(lbl_speech, scroll_ms, 0);
     lv_obj_set_hidden(lbl_speech, false);
     if (bot_icon)
         lv_obj_set_hidden(bot_icon, false);
@@ -433,6 +443,8 @@ void eyes_ui_say(const char *text, uint32_t duration_ms)
     {
         if (duration_ms > 0)
         {
+            if (text_len > 15U && duration_ms < scroll_ms + 1000U)
+                duration_ms = scroll_ms + 1000U;
             lv_timer_set_period(speech_timer, duration_ms);
             lv_timer_reset(speech_timer);
             lv_timer_resume(speech_timer);

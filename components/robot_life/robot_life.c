@@ -15,15 +15,14 @@
  *        * "Ojos chinos" (`EYES_STATE_NEUTRAL` + `eyes_ui_set_drowsy(true)`).
  *        * Micro-siestas de 2.0 s con los ojos cerrados (`EYES_STATE_SLEEP`).
  *    - Si el usuario insiste con varios toques seguidos, protesta brevemente con el ceño
- *      fruncido (`EYES_STATE_ANGRY`) y gruñido (`EFFECT_ANGRY` vía `robot_ai_speak`)
+ *      fruncido (`EYES_STATE_ANGRY`) y un mensaje breve generado por `robot_ai_speak`
  *      durante 3.5 s y regresa al cabeceo de ojos chinos.
  * 2. METABOLISMO ORGÁNICO DIURNO Y EXPRESIÓN SONORA ESPONTÁNEA:
  *    - `energy` (`0..100`): Baja con el tiempo; Ignacio se duerme por sí solo cuando `energy <= 12`.
  *    - `affection` (`0..100`): Sube con caricias; activa `EYES_STATE_LOVE` probabilísticamente
  *      combinando afecto momentáneo y Nivel de vínculo (`1..4`).
- *    - `curiosity` (`0..100`): Alterna entre exploración (`CURIOUS`), observación (`NEUTRAL`),
- *      pensamientos con voz R2-D2/M-O (`robot_ai_speak`), silbidos alegres (`EFFECT_WHISTLE`)
- *      y gorjeos curiosos (`EFFECT_CURIOUS`).
+ *    - `curiosity` (`0..100`): Alterna entre exploración (`CURIOUS`), observación (`NEUTRAL`)
+ *      y pensamientos con texto visible y voz R2-D2/M-O acordes a la emoción de los ojos.
  * 3. SEGURIDAD DE TIMERS EN `LIGHT SLEEP` (`sleep_worker_task`):
  *    - Detiene timers periódicos antes de `esp_light_sleep_start()`, ejecuta el sueño en una
  *      tarea dedicada fuera de `Tmr Svc` y realiza doble refresco de pantalla al despertar.
@@ -41,6 +40,7 @@
 #include "robot_network.h"
 #include "robot_settings_nvs.h"
 #include "web_portal.h"
+#include "robot_time.h"
 
 #include "esp_log.h"
 #include "esp_random.h"
@@ -65,6 +65,8 @@ static const char *TAG = "ROBOT_LIFE";
 #define FAST_TICKLE_TRIGGER      4      /**< Toques rápidos seguidos para provocar mareo (`DIZZY`) */
 #define WAKEUP_DEBOUNCE_MS       400    /**< Bloqueo táctil breve tras despertar */
 #define SLEEP_VISUAL_DELAY_MS    3000   /**< Animación de ojos cerrados antes de apagar pantalla */
+#define EVOLUTION_FLASH_MS       2400   /**< Duración breve de la celebración de vínculo */
+#define CIRCADIAN_CHECK_MS       5000   /**< Revisa la validez y franja horaria tras iniciar/corregir el reloj */
 
 /* ============================================================================
  * VARIABLES INTERNAS DE ESTADO EMOCIONAL Y METABÓLICO
@@ -97,6 +99,7 @@ static bool study_in_break = false;
 static uint32_t study_remaining_s = 0;
 static uint32_t study_elapsed_focus_s = 0;
 static bool study_work_mode = false;
+static bool study_night_mode = false;
 
 /* Temporizadores FreeRTOS */
 static TimerHandle_t ai_heartbeat_timer = NULL;
@@ -105,9 +108,15 @@ static TimerHandle_t caress_timer = NULL;
 static TimerHandle_t night_nod_timer = NULL;
 static TimerHandle_t wakeup_debounce_timer = NULL;
 static TimerHandle_t sleep_delay_timer = NULL;
+static TimerHandle_t evolution_flash_timer = NULL;
+static TimerHandle_t circadian_timer = NULL;
+static bool circadian_mode_known = false;
+static bool last_circadian_night = false;
 
 /* Prototipos internos y dependencias externas */
 static void enter_sleep_sequence(void);
+static void apply_encounter_eyes(proximity_phase_t phase, bool play_sound);
+static void enter_drowsy_night_phase(bool annoyed);
 extern void main_set_waking_up(bool waking_up);
 extern void robot_network_set_music_start_cb(void (*cb)(uint8_t song_index, uint8_t assigned_role));
 extern void robot_network_set_music_stop_cb(void (*cb)(void));
@@ -118,6 +127,94 @@ static void speak_wakeup_context(void)
     robot_ai_speak(robot_ai_is_night_sleep_hours() ? AI_CONTEXT_WAKEUP_NIGHT : AI_CONTEXT_WAKEUP_DAY, 4000);
 }
 
+/** @brief Presenta una sola vez la celebración visual de los hitos 200 y 600. */
+static void show_pending_evolution_milestone(void)
+{
+    uint16_t bond = 0;
+    if (!robot_ai_take_evolution_milestone(&bond))
+        return;
+
+    eyes_ui_set_drowsy(false);
+    if (eyes_ui_get_state() == EYES_STATE_HAPPY)
+        eyes_ui_set_state(EYES_STATE_NEUTRAL);
+    eyes_ui_set_state(EYES_STATE_HAPPY);
+    eyes_ui_say((bond >= 600U) ? "Casi nivel 4!" : "Casi nivel 3!", EVOLUTION_FLASH_MS);
+    if (evolution_flash_timer)
+    {
+        xTimerStop(evolution_flash_timer, 0);
+        xTimerChangePeriod(evolution_flash_timer, pdMS_TO_TICKS(EVOLUTION_FLASH_MS), 0);
+        xTimerStart(evolution_flash_timer, 0);
+    }
+}
+
+static void evolution_flash_timeout_cb(TimerHandle_t timer)
+{
+    (void)timer;
+    if (eyes_ui_get_state() != EYES_STATE_HAPPY)
+        return;
+
+    if (robot_ai_is_night_sleep_hours() && !in_encounter_range)
+    {
+        eyes_ui_set_state(EYES_STATE_NEUTRAL);
+        eyes_ui_set_drowsy(true);
+    }
+    else if (in_encounter_range)
+    {
+        apply_encounter_eyes(current_encounter_phase, false);
+    }
+    else
+    {
+        eyes_ui_set_state(study_active ? EYES_STATE_CURIOUS : EYES_STATE_NEUTRAL);
+    }
+}
+
+static void circadian_timer_cb(TimerHandle_t timer)
+{
+    (void)timer;
+    if (!robot_time_is_synced())
+        return;
+
+    bool is_night = robot_ai_is_night_sleep_hours();
+    if (circadian_mode_known && is_night == last_circadian_night)
+        return;
+
+    bool was_known = circadian_mode_known;
+    bool was_night = last_circadian_night;
+    circadian_mode_known = true;
+    last_circadian_night = is_night;
+
+        if (is_asleep || in_hardware_sleep || is_paused || is_radar_standby)
+            return;
+        if (robot_network_is_enabled() && robot_network_get_best_rssi() >= -86)
+        return;
+
+    if (is_night)
+    {
+        ESP_LOGI(TAG, "Horario circadiano aplicado: modo nocturno.");
+        study_night_mode = study_active;
+        enter_drowsy_night_phase(false);
+    }
+    else if (!was_known || was_night)
+    {
+        ESP_LOGI(TAG, "Horario circadiano aplicado: modo diurno.");
+        if (night_nod_timer)
+            xTimerStop(night_nod_timer, 0);
+        is_night_nodding_shut = false;
+        is_night_angry = false;
+        eyes_ui_set_drowsy(false);
+        if (study_active)
+        {
+            study_night_mode = false;
+            eyes_ui_set_state(EYES_STATE_CURIOUS);
+            robot_ai_speak(AI_CONTEXT_STUDY_START, 3500);
+        }
+        else
+        {
+            eyes_ui_set_state(EYES_STATE_NEUTRAL);
+        }
+    }
+}
+
 /* ============================================================================
  * RITMO CIRCADIANO NOCTURNO Y CABECEO NATURAL
  * ============================================================================ */
@@ -126,7 +223,7 @@ static void night_nod_timer_cb(TimerHandle_t xTimer)
 {
     (void)xTimer;
     if (is_asleep || in_hardware_sleep || is_paused || is_radar_standby ||
-        is_night_angry || study_active || in_encounter_range)
+        is_night_angry || in_encounter_range)
         return;
 
     if (!robot_ai_is_night_sleep_hours())
@@ -170,7 +267,7 @@ static void enter_drowsy_night_phase(bool annoyed)
 
         eyes_ui_set_drowsy(false);
         eyes_ui_set_state(EYES_STATE_ANGRY);
-        /* `robot_ai_speak` dispara `EFFECT_ANGRY` y la frase de protesta (en Nivel >= 2) */
+        /* La protesta muestra una frase breve acorde al ceño y su voz sintetizada. */
         robot_ai_speak(AI_CONTEXT_ANGRY_NIGHT, 3200);
 
         if (caress_timer)
@@ -205,6 +302,30 @@ static void enter_drowsy_night_phase(bool annoyed)
  * SUPERVISIÓN DE MODO ESTUDIO / ESCRITORIO PC (POMODORO + PAUSA VISUAL 20 MIN)
  * ============================================================================ */
 
+static void show_study_countdown(void)
+{
+    char hud[24];
+    uint32_t mm = study_remaining_s / 60U;
+    uint32_t ss = study_remaining_s % 60U;
+    bool night_mode = robot_ai_is_night_sleep_hours();
+
+    if (night_mode)
+    {
+        snprintf(hud, sizeof(hud), "%s %02lu:%02lu",
+                 study_in_break ? "Pausa" : "Pomo",
+                 (unsigned long)mm, (unsigned long)ss);
+        /* Dejar el contador fijo en la franja; los ojos nocturnos no se modifican. */
+        eyes_ui_say(hud, 0);
+    }
+    else
+    {
+        snprintf(hud, sizeof(hud), "%s %02lu:%02lu",
+                 study_in_break ? "Descanso" : (study_work_mode ? "Trabajo" : "Estudio"),
+                 (unsigned long)mm, (unsigned long)ss);
+        eyes_ui_say(hud, 4500);
+    }
+}
+
 static void sync_study_mode_with_setting(void)
 {
     bool enabled = robot_settings_nvs_get(SETTINGS_KEY_POMODORO);
@@ -213,18 +334,27 @@ static void sync_study_mode_with_setting(void)
     {
         focus_config_t cfg;
         web_portal_get_focus_config(&cfg);
+        bool night_mode = robot_ai_is_night_sleep_hours();
 
         study_active = true;
         study_in_break = false;
+        study_night_mode = night_mode;
         study_work_mode = cfg.work_mode;
         study_remaining_s = (uint32_t)cfg.focus_min * 60U;
         study_elapsed_focus_s = 0;
 
-        if (night_nod_timer)
-            xTimerStop(night_nod_timer, 0);
-        eyes_ui_set_drowsy(false);
-        eyes_ui_set_state(EYES_STATE_CURIOUS);
-        robot_ai_speak(AI_CONTEXT_STUDY_START, 3500);
+        if (!night_mode)
+        {
+            if (night_nod_timer)
+                xTimerStop(night_nod_timer, 0);
+            eyes_ui_set_drowsy(false);
+            eyes_ui_set_state(EYES_STATE_CURIOUS);
+            robot_ai_speak(AI_CONTEXT_STUDY_START, 3500);
+        }
+        else
+        {
+            show_study_countdown();
+        }
         if (study_sec_timer)
             xTimerStart(study_sec_timer, 0);
     }
@@ -232,6 +362,7 @@ static void sync_study_mode_with_setting(void)
     {
         study_active = false;
         study_in_break = false;
+        study_night_mode = false;
         if (study_sec_timer)
             xTimerStop(study_sec_timer, 0);
         eyes_ui_clear_speech();
@@ -258,20 +389,15 @@ static void study_sec_timer_cb(TimerHandle_t xTimer)
                 (study_elapsed_focus_s % 1200U) == 0 && study_remaining_s > 60)
             {
                 /* `robot_ai_speak` dispara `EFFECT_EYE20_CHIME` y el aviso visual */
-                robot_ai_speak(AI_CONTEXT_STUDY_EYE20, 6000);
+                if (!robot_ai_is_night_sleep_hours())
+                    robot_ai_speak(AI_CONTEXT_STUDY_EYE20, 6000);
                 return;
             }
         }
 
-        if ((study_remaining_s % 5U) == 0)
+        if (robot_ai_is_night_sleep_hours() || (study_remaining_s % 5U) == 0)
         {
-            char hud[32];
-            uint32_t mm = study_remaining_s / 60U;
-            uint32_t ss = study_remaining_s % 60U;
-            snprintf(hud, sizeof(hud), "%s %02lu:%02lu",
-                     study_in_break ? "Descanso" : (study_work_mode ? "Trabajo" : "Estudio"),
-                     (unsigned long)mm, (unsigned long)ss);
-            eyes_ui_say(hud, 4500);
+            show_study_countdown();
         }
         return;
     }
@@ -282,17 +408,34 @@ static void study_sec_timer_cb(TimerHandle_t xTimer)
         study_remaining_s = (uint32_t)cfg.break_min * 60U;
         robot_ai_record_interaction(15, false);
         robot_ai_record_study_session();
-        eyes_ui_set_state(EYES_STATE_HAPPY);
-        /* `robot_ai_speak` dispara la fanfarria `EFFECT_STUDY_ALARM` */
-        robot_ai_speak(AI_CONTEXT_STUDY_DONE, 5000);
+        if (robot_ai_is_night_sleep_hours())
+        {
+            show_study_countdown();
+        }
+        else
+        {
+            eyes_ui_set_drowsy(false);
+            eyes_ui_set_state(EYES_STATE_HAPPY);
+            /* `robot_ai_speak` dispara la fanfarria `EFFECT_STUDY_ALARM` */
+            robot_ai_speak(AI_CONTEXT_STUDY_DONE, 5000);
+        }
+        show_pending_evolution_milestone();
     }
     else
     {
         study_in_break = false;
         study_remaining_s = (uint32_t)cfg.focus_min * 60U;
         study_elapsed_focus_s = 0;
-        eyes_ui_set_state(EYES_STATE_CURIOUS);
-        robot_ai_speak(AI_CONTEXT_STUDY_START, 4000);
+        if (robot_ai_is_night_sleep_hours())
+        {
+            show_study_countdown();
+        }
+        else
+        {
+            eyes_ui_set_drowsy(false);
+            eyes_ui_set_state(EYES_STATE_CURIOUS);
+            robot_ai_speak(AI_CONTEXT_STUDY_START, 4000);
+        }
     }
 }
 
@@ -323,19 +466,19 @@ static void apply_encounter_eyes(proximity_phase_t phase, bool play_sound)
     case PROXIMITY_PHASE_FAR:
         eyes_ui_set_state(EYES_STATE_RADAR);
         if (play_sound)
-            robot_audio_play_effect(EFFECT_CURIOUS);
+            robot_ai_speak(AI_CONTEXT_ENCOUNTER_DETECTED, 4500);
         break;
 
     case PROXIMITY_PHASE_MEDIUM:
         eyes_ui_set_state(EYES_STATE_ALERT);
         if (play_sound)
-            robot_audio_play_effect(EFFECT_HAPPY_2);
+            robot_ai_speak(AI_CONTEXT_ENCOUNTER_DETECTED, 4500);
         break;
 
     case PROXIMITY_PHASE_NEAR:
         eyes_ui_set_state(EYES_STATE_EXCITED);
         if (play_sound)
-            robot_audio_play_effect(EFFECT_DIZZY);
+            robot_ai_speak(AI_CONTEXT_ENCOUNTER_HELLO, 4500);
         break;
 
     case PROXIMITY_PHASE_FOUND:
@@ -419,12 +562,33 @@ static void ai_heartbeat_timer_cb(TimerHandle_t xTimer)
         band_solo_ticks = 0;
     }
 
-    if (in_encounter_range || is_radar_standby || study_active)
+    if (in_encounter_range || is_radar_standby)
         return;
 
-    /* De noche, `caress_timer` gobierna los 80 s exactos de cabeceo sin cortes */
+    /* Mantener cabeceo nocturno aunque el temporizador Pomodoro siga contando en silencio. */
     if (robot_ai_is_night_sleep_hours())
+    {
+        if (!xTimerIsTimerActive(night_nod_timer) && !is_night_nodding_shut)
+        {
+            study_night_mode = study_active;
+            enter_drowsy_night_phase(false);
+        }
         return;
+    }
+
+    if (study_active)
+    {
+        if (study_night_mode)
+        {
+            study_night_mode = false;
+            if (night_nod_timer)
+                xTimerStop(night_nod_timer, 0);
+            is_night_nodding_shut = false;
+            eyes_ui_set_drowsy(false);
+            eyes_ui_set_state(EYES_STATE_CURIOUS);
+        }
+        return;
+    }
 
     /* Metabolismo diurno natural */
     energy = (energy > 6) ? (energy - 6) : 0;
@@ -437,7 +601,6 @@ static void ai_heartbeat_timer_cb(TimerHandle_t xTimer)
         eyes_ui_set_drowsy(false);
         eyes_ui_set_state(EYES_STATE_SLEEP);
         robot_ai_speak(AI_CONTEXT_SLEEPY, 2800);
-        robot_audio_play_effect(EFFECT_SLEEP);
 
         is_asleep = true;
         if (sleep_delay_timer)
@@ -462,18 +625,21 @@ static void ai_heartbeat_timer_cb(TimerHandle_t xTimer)
     uint32_t roll = esp_random() % 100;
     if (roll < 40)
     {
-        /* Pensamiento autónomo con prosodia R2-D2/M-O */
-        robot_ai_speak(AI_CONTEXT_IDLE_EXPLORE, 3400);
+        /* Todo pensamiento autónomo que suena también muestra texto coherente con los ojos. */
+        robot_ai_speak((next_mood == EYES_STATE_HAPPY || next_mood == EYES_STATE_EXCITED)
+                           ? AI_CONTEXT_CARESS_HAPPY
+                           : AI_CONTEXT_IDLE_EXPLORE,
+                       5000);
     }
     else if (roll < 62 && energy >= 45)
     {
-        /* Silbido alegre espontáneo cuando está descansado */
-        robot_audio_play_effect(EFFECT_WHISTLE);
+        eyes_ui_set_state(EYES_STATE_HAPPY);
+        robot_ai_speak(AI_CONTEXT_CARESS_HAPPY, 5000);
     }
     else if (roll < 78 && next_mood == EYES_STATE_CURIOUS)
     {
-        /* Doble tono interrogativo estilo M-O al observar alrededor */
-        robot_audio_play_effect(EFFECT_CURIOUS);
+        eyes_ui_set_state(EYES_STATE_CURIOUS);
+        robot_ai_speak(AI_CONTEXT_IDLE_EXPLORE, 5000);
     }
 }
 
@@ -485,8 +651,15 @@ static void caress_timeout_cb(TimerHandle_t xTimer)
     if (is_asleep || in_hardware_sleep || is_paused || is_radar_standby)
         return;
 
-    if (robot_ai_is_night_sleep_hours() && !study_active && !in_encounter_range)
+    if (robot_ai_is_night_sleep_hours() && !in_encounter_range)
     {
+        if (study_active)
+        {
+            if (!is_night_angry)
+                enter_drowsy_night_phase(false);
+            return;
+        }
+
         if (is_night_angry)
         {
             enter_drowsy_night_phase(false);
@@ -498,7 +671,7 @@ static void caress_timeout_cb(TimerHandle_t xTimer)
         night_wake_attempts = 0;
         eyes_ui_set_drowsy(false);
         eyes_ui_set_state(EYES_STATE_SLEEP);
-        robot_audio_play_effect(EFFECT_SLEEP);
+        robot_ai_speak(AI_CONTEXT_SLEEPY, 4500);
         is_asleep = true;
         if (sleep_delay_timer)
             xTimerStart(sleep_delay_timer, 0);
@@ -536,8 +709,6 @@ static void on_proximity_change(proximity_phase_t phase)
         is_radar_standby = false;
         energy = (energy < 50) ? 60 : energy;
         display_wake();
-        speak_wakeup_context();
-        robot_audio_play_effect(EFFECT_WAKEUP);
     }
 
     current_encounter_phase = phase;
@@ -562,7 +733,6 @@ static void on_proximity_change(proximity_phase_t phase)
         in_encounter_range = true;
         if (caress_timer)
             xTimerStop(caress_timer, 0);
-        robot_ai_speak(AI_CONTEXT_ENCOUNTER_DETECTED, 3200);
     }
 
     static TickType_t last_beep_tick = 0;
@@ -618,6 +788,7 @@ static void on_band_music_stop(void)
             apply_encounter_eyes(current_encounter_phase, false);
         else
             eyes_ui_set_state(study_active ? EYES_STATE_CURIOUS : EYES_STATE_NEUTRAL);
+        show_pending_evolution_milestone();
     }
 }
 
@@ -677,9 +848,9 @@ static void enter_sleep_sequence(void)
         eyes_ui_set_drowsy(false);
         eyes_ui_set_state(EYES_STATE_NEUTRAL);
     }
-    speak_wakeup_context();
-    /* El efecto dedicado queda al final y no es reemplazado por la voz. */
-    robot_audio_play_effect(EFFECT_WAKEUP);
+    if (!robot_ai_is_night_sleep_hours())
+        speak_wakeup_context();
+    /* En horario nocturno enter_drowsy_night_phase conserva el mensaje de sueño. */
 
     if (ai_heartbeat_timer)
         xTimerStart(ai_heartbeat_timer, 0);
@@ -702,6 +873,11 @@ void robot_life_init(void)
     night_nod_timer = xTimerCreate("night_nod", pdMS_TO_TICKS(NIGHT_NOD_DROWSY_MS), pdFALSE, NULL, night_nod_timer_cb);
     wakeup_debounce_timer = xTimerCreate("wakeup_debounce", pdMS_TO_TICKS(WAKEUP_DEBOUNCE_MS), pdFALSE, NULL, wakeup_debounce_cb);
     sleep_delay_timer = xTimerCreate("sleep_delay", pdMS_TO_TICKS(SLEEP_VISUAL_DELAY_MS), pdFALSE, NULL, sleep_delay_cb);
+    evolution_flash_timer = xTimerCreate("evo_flash", pdMS_TO_TICKS(EVOLUTION_FLASH_MS), pdFALSE, NULL, evolution_flash_timeout_cb);
+    circadian_timer = xTimerCreate("circadian", pdMS_TO_TICKS(CIRCADIAN_CHECK_MS), pdTRUE, NULL, circadian_timer_cb);
+
+    circadian_mode_known = robot_time_is_synced();
+    last_circadian_night = circadian_mode_known && robot_ai_is_night_sleep_hours();
 
     energy = 85;
     affection = 30;
@@ -723,11 +899,13 @@ void robot_life_init(void)
 
     if (ai_heartbeat_timer)
         xTimerStart(ai_heartbeat_timer, 0);
+    if (circadian_timer)
+        xTimerStart(circadian_timer, 0);
 
     sync_study_mode_with_setting();
 
     /* Si arranca dentro del horario nocturno, inicia cabeceando con "ojos chinos" */
-    if (robot_ai_is_night_sleep_hours() && !study_active)
+    if (robot_ai_is_night_sleep_hours())
     {
         enter_drowsy_night_phase(false);
     }
@@ -759,11 +937,10 @@ bool robot_life_process_caress(void)
         if (was_standby)
             display_wake();
 
-        if (was_standby)
+        if (!robot_ai_is_night_sleep_hours())
             speak_wakeup_context();
-        robot_audio_play_effect(EFFECT_WAKEUP);
 
-        if (robot_ai_is_night_sleep_hours() && !study_active)
+        if (robot_ai_is_night_sleep_hours())
         {
             night_wake_attempts = 1;
             enter_drowsy_night_phase(false);
@@ -783,7 +960,7 @@ bool robot_life_process_caress(void)
     }
 
     /* 2. Comportamiento estricto en Horario Nocturno: cabeceo o gruñón breve */
-    if (robot_ai_is_night_sleep_hours() && !study_active && !in_encounter_range)
+    if (robot_ai_is_night_sleep_hours() && !in_encounter_range)
     {
         night_wake_attempts++;
         enter_drowsy_night_phase(night_wake_attempts >= 2);
@@ -797,7 +974,8 @@ bool robot_life_process_caress(void)
     {
         robot_ai_record_interaction(4, is_fast_tap);
         eyes_ui_set_state(EYES_STATE_LOVE);
-        robot_audio_play_effect(EFFECT_HAPPY_1);
+        robot_ai_speak(AI_CONTEXT_CARESS_LOVE, ENCOUNTER_CARESS_HOLD_MS);
+        show_pending_evolution_milestone();
         if (caress_timer)
         {
             xTimerChangePeriod(caress_timer, pdMS_TO_TICKS(ENCOUNTER_CARESS_HOLD_MS), 0);
@@ -820,8 +998,8 @@ bool robot_life_process_caress(void)
     {
         rapid_tap_streak = 0;
         eyes_ui_set_state(EYES_STATE_DIZZY);
-        robot_audio_play_effect(EFFECT_DIZZY);
         robot_ai_speak(AI_CONTEXT_DIZZY_TICKLES, 3200);
+        show_pending_evolution_milestone();
 
         if (caress_timer)
         {
@@ -836,12 +1014,12 @@ bool robot_life_process_caress(void)
     {
         eyes_ui_set_state(EYES_STATE_SLEEP);
         robot_ai_speak(AI_CONTEXT_SLEEPY, 2600);
+        show_pending_evolution_milestone();
         is_asleep = true;
         if (caress_timer)
             xTimerStop(caress_timer, 0);
         if (sleep_delay_timer)
             xTimerStart(sleep_delay_timer, 0);
-        robot_audio_play_effect(EFFECT_SLEEP);
         return true;
     }
 
@@ -855,19 +1033,14 @@ bool robot_life_process_caress(void)
     if (affection >= 65 && (esp_random() % 100) < love_chance)
     {
         eyes_ui_set_state(EYES_STATE_LOVE);
-        robot_audio_play_effect(EFFECT_LOVE);
         robot_ai_speak(AI_CONTEXT_CARESS_LOVE, 3200);
     }
     else
     {
         eyes_ui_set_state(EYES_STATE_HAPPY);
         robot_ai_speak(AI_CONTEXT_CARESS_HAPPY, 2800);
-
-        uint32_t snd = esp_random() % 3;
-        if (snd == 0)      robot_audio_play_effect(EFFECT_HAPPY_1);
-        else if (snd == 1) robot_audio_play_effect(EFFECT_HAPPY_2);
-        else               robot_audio_play_effect(EFFECT_HAPPY_3);
     }
+    show_pending_evolution_milestone();
 
     if (caress_timer)
     {
@@ -940,7 +1113,7 @@ void robot_life_resume(void)
     in_encounter_range = false;
     current_encounter_phase = PROXIMITY_PHASE_SOLO;
 
-    if (robot_ai_is_night_sleep_hours() && !study_active)
+    if (robot_ai_is_night_sleep_hours())
     {
         enter_drowsy_night_phase(false);
     }

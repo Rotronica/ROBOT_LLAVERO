@@ -130,10 +130,6 @@ void app_main(void)
 
     robot_audio_init();
 
-    /* 2. Crear pantallas y mostrar la inicial (ojos) */
-    app_fsm_init();
-    ESP_LOGI(TAG, "FSM lista");
-
     ESP_LOGI(TAG, "Preparando robot network...");
     robot_network_init();
     if (robot_settings_nvs_get(SETTINGS_KEY_ENCOUNTER))
@@ -142,8 +138,12 @@ void app_main(void)
         ESP_LOGI(TAG, "Robot network activado!!");
     }
 
-    /* Sincronizar reloj NTP ahora que esp_netif y Wi-Fi están inicializados */
+    /* Restaurar la hora antes de robot_life_init; NTP termina en segundo plano durante splash. */
     robot_time_init_and_sync();
+
+    /* 2. Crear pantallas e iniciar FSM ya con TZ y hora persistida disponibles */
+    app_fsm_init();
+    ESP_LOGI(TAG, "FSM lista");
 
     /* 3. Pulsador. Si falla, seguimos mostrando los ojos sin control. */
     if (create_button() == NULL)

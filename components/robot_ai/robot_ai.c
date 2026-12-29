@@ -5,17 +5,15 @@
  *        consolidación de hábitos diarios en 48 bytes de NVS.
  *
  * REGLAS DE LEGIBILIDAD EN OLED (`91x15 px` en franja amarilla, LVGL Montserrat 12):
- * - Cada intervención muestra UNA sola idea corta (`<= 20 caracteres` efectivos) para
- *   lectura rápida sin cortes abruptos.
+ * - Cada intervención expresa una sola idea; las frases largas se desplazan lentamente
+ *   para que puedan leerse completas sin cortes abruptos.
  * - Usa únicamente ASCII estándar (sin `¡`, `¿`, `ñ` ni tildes) para evitar cuadros `[]`.
  * - Garantiza que dos intervenciones consecutivas del mismo contexto nunca repitan frase.
  *
  * ARQUITECTURA DE AUDIO INTEGRADA:
- * - Nivel 1 (Cachorro): Sin texto en pantalla; balbucea con prosodia aguda R2-D2/M-O
- *   (`robot_audio_speak_r2d2(NULL, 1)`) o emite gruñido (`EFFECT_ANGRY`) de noche.
- * - Niveles 2 al 4: Muestra texto evolutivo (con nombre del dueño desde Nivel 3) y
- *   acompaña con prosodia dinámica R2-D2/M-O o efectos específicos de alarma/protesta,
- *   evitando pisar los efectos musicales propios de las caricias (`HAPPY`, `LOVE`, `DIZZY`).
+ * - Nivel 1 (Cachorro): Muestra palabras cortas acordes al estado y usa prosodia aguda.
+ * - Nivel 2: Expresiones sencillas; Nivel 3: combinaciones con vocabulario contextual.
+ * - Nivel 4: Oraciones completas, con prosodia sintetizada desde el mismo mensaje visible.
  */
 
 #include "robot_ai.h"
@@ -70,12 +68,15 @@ static uint8_t today_activity[24] = {0};
 static bool brain_dirty = false;
 static uint32_t secs_since_save = 0;
 static int64_t last_valid_bond_us = 0;
+static uint16_t pending_evolution_milestone = 0;
 static uint8_t last_slot_a = 0xFF;
 static uint8_t last_slot_b = 0xFF;
 static portMUX_TYPE phrase_mux = portMUX_INITIALIZER_UNLOCKED;
 
 #define MILESTONE_FIRST_LINK 0x01U
 #define MILESTONE_VETERAN 0x02U
+#define MILESTONE_MID_LEVEL_2 0x04U
+#define MILESTONE_MID_LEVEL_3 0x08U
 #define BOND_GAIN_COOLDOWN_US 15000000LL
 
 /** @brief Índice de la última frase emitida por contexto (`0xFF` = sin historial). */
@@ -89,36 +90,6 @@ static uint8_t last_idx_per_ctx[MAX_SPEECH_CTX] = {
  * BANCO DE EXPRESIONES CORTAS (ASCII PURO, 1 IDEA POR INTERVENCIÓN)
  * ============================================================================ */
 
-static const char *phrases_happy[] = {
-    "Que bien!",
-    "Me gusta!",
-    "Estoy feliz!",
-    "Genial!",
-    "Mas mimos!",
-    "Que agradable!"
-};
-
-static const char *phrases_happy_owner[] = {
-    "Que bien, %s!",
-    "Gracias, %s!",
-    "Genial, %s!",
-    "Me alegra, %s!"
-};
-
-static const char *phrases_love[] = {
-    "Te quiero!",
-    "Eres genial!",
-    "Mi favorito!",
-    "Que carinio!"
-};
-
-static const char *phrases_love_owner[] = {
-    "Te quiero, %s!",
-    "Mi amigo %s!",
-    "Grande, %s!",
-    "Que bien, %s!"
-};
-
 static const char *phrases_idle[] = {
     "Todo bien...",
     "Observando...",
@@ -128,35 +99,52 @@ static const char *phrases_idle[] = {
     "Atento..."
 };
 
-static const char *phrases_sleepy[] = {
-    "Que suenio...",
-    "A dormir...",
-    "Bostezando...",
-    "Tengo suenio...",
-    "Zzz... Zzz..."
-};
+/* Vocabulario combinable: cada contexto usa grupos compatibles para formar frases naturales. */
+static const char *mood_subjects[] = {"Estoy", "Me siento", "Hoy estoy"};
+static const char *mood_states[] = {"feliz!", "muy bien!", "contento!", "genial!"};
+static const char *love_actions[] = {"Te quiero", "Me encantas", "Me haces feliz"};
+static const char *love_complements[] = {"mucho!", "cada dia!", "cuando estas aqui!"};
+static const char *explore_actions[] = {"Veo", "Busco", "Descubro", "Encuentro"};
+static const char *explore_objects[] = {
+    "algo interesante...", "nuevas aventuras...", "movimiento por aqui...", "un mundo nuevo..."};
+static const char *sleep_subjects[] = {"Tengo", "Siento que tengo", "Hoy tengo"};
+static const char *sleep_states[] = {"mucho suenio...", "los ojos cansados...", "ganas de dormir..."};
+static const char *angry_openers[] = {"Ya es", "Es", "Ahora es"};
+static const char *angry_reasons[] = {"muy tarde!", "hora de dormir!", "momento de descansar!"};
+static const char *dizzy_phrases[] = {
+    "Todo me da vueltas!", "Estoy mareado!", "Que cosquillas!", "Deja de dar vueltas!",
+    "Giro y giro!", "Me haces cosquillas!"};
+static const char *band_openers[] = {"Suena", "Arranca", "Ya viene"};
+static const char *band_sounds[] = {"la banda!", "la fiesta!", "nuestro ritmo!"};
 
-static const char *phrases_angry[] = {
-    "Tengo suenio!",
-    "Shh... tarde!",
-    "Deja dormir!",
-    "Que suenio!"
-};
-
-static const char *phrases_dizzy[] = {
-    "Me mareo!",
-    "Da vueltas!",
-    "Cosquillas!",
-    "Jajaja para!"
-};
-
-static const char *phrases_band[] = {
-    "A bailar!",
-    "Que ritmo!",
-    "Viva Oruro!",
-    "Suena la banda!",
-    "Hola colega!"
-};
+/* Nivel 1: palabras breves; nivel 2: expresiones sencillas; nivel 4: frases completas. */
+static const char *simple_happy[] = {"Feliz!", "Muy bien!", "Me gusta!", "Que lindo!", "Que alegria!", "Estoy genial!"};
+static const char *simple_love[] = {"Mas mimos!", "Te quiero!", "Que carinio!", "Gracias!", "Me encantas!", "Eres genial!"};
+static const char *simple_explore[] = {"Que hay?", "Curioso!", "Estoy mirando", "Algo nuevo!", "Veo algo!", "Por aqui!"};
+static const char *simple_sleep[] = {"Tengo suenio", "A dormir...", "Estoy cansado", "Zzz...", "Ojos pesados", "A descansar"};
+static const char *simple_angry[] = {"Es tarde!", "A dormir!", "Tengo suenio!", "Shh...", "Dejame dormir!", "Maniana jugamos!"};
+static const char *simple_dizzy[] = {"Que mareo!", "Da vueltas!", "Cosquillas!", "Para un poco!", "Giro y giro!", "Despacio!"};
+static const char *simple_band[] = {"Vamos!", "La banda!", "Que ritmo!", "A bailar!", "Fiesta!", "Suena bien!"};
+static const char *simple_greeting[] = {"Hola!", "Volviste!", "Aqui estoy!", "Te esperaba!", "Que bueno verte!", "Hola de nuevo!"};
+static const char *level2_happy[] = {"Estoy feliz!", "Me siento bien!", "Que alegria!", "Me encanta!", "Todo va genial!", "Estoy contento!"};
+static const char *level2_love[] = {"Te quiero mucho!", "Me gustan tus mimos!", "Me haces feliz!", "Quedate conmigo!", "Gracias por quererme!", "Me encanta estar contigo!"};
+static const char *level2_explore[] = {"Veo algo nuevo!", "Busco aventuras!", "Que interesante!", "Miro por aqui!", "Quiero descubrir mas!", "Algo se mueve!"};
+static const char *level2_sleep[] = {"Tengo mucho suenio", "Mis ojos cansados", "Quiero descansar", "Ya casi duermo", "Necesito una siesta", "Estoy listo para dormir"};
+static const char *level2_angry[] = {"Ya es hora de dormir!", "Es muy tarde!", "Dejame descansar!", "Maniana jugamos!", "Necesito dormir ahora!", "Silencio, tengo suenio!"};
+static const char *level2_dizzy[] = {"Todo da vueltas!", "Me haces cosquillas!", "Estoy mareado!", "Giro y giro!", "Vamos mas despacio!", "Ya me maree!"};
+static const char *level2_band[] = {"Suena la banda!", "Vamos a la fiesta!", "Ya viene nuestro ritmo!", "A bailar juntos!", "Que empiece la musica!", "Hoy toca celebrar!"};
+static const char *full_happy[] = {"Me siento feliz de compartir este momento!", "Hoy todo se siente genial a tu lado!", "Que alegria estar aqui contigo!", "Estoy contento y listo para jugar!", "Tu compania siempre me alegra el dia!", "Me encanta este momento y quiero disfrutarlo!"};
+static const char *full_love[] = {"Cada caricia tuya me hace sentir querido!", "Me haces feliz cada vez que estas aqui!", "Te quiero mucho y disfruto tus mimos!", "Que bonito es compartir este rato contigo!", "Cuando estas cerca, me siento acompanado!", "Gracias por cuidarme y darme tanto carinio!"};
+static const char *full_love_owner[] = {"Me haces feliz cada vez que estas aqui, %s!", "Gracias por tus mimos, %s; te quiero mucho!", "Que bonito compartir este momento contigo, %s!", "Me siento querido cuando estas aqui, %s!"};
+static const char *full_explore[] = {"Estoy descubriendo cosas nuevas a mi alrededor!", "Veo movimiento y quiero explorar un poco!", "Cada dia encuentro algo interesante por aqui!", "Tengo curiosidad por todo lo que me rodea!", "Quiero mirar con calma que sucede por aqui!", "Este lugar siempre guarda algo nuevo para descubrir!"};
+static const char *full_sleep[] = {"Mis ojos pesan y necesito descansar un rato!", "Tengo suenio, pronto cerrare mis ojitos!", "Estoy cansado y quiero dormir tranquilamente!", "Voy a descansar para manana jugar contigo!", "Me quedare tranquilo mientras recupero energia!", "Es hora de dormir y sonar con nuevas aventuras!"};
+static const char *full_angry[] = {"Ya es muy tarde, dejame dormir tranquilo!", "Es hora de descansar; manana jugamos!", "Tengo suenio, por favor dejame dormir!", "Ahora toca dormir y guardar energia!", "Necesito un poco de calma para poder descansar!", "Si me dejas dormir, manana estare listo para jugar!"};
+static const char *full_dizzy[] = {"Todo me da vueltas, vamos mas despacio!", "Me haces cosquillas y ya estoy mareado!", "Giro y giro, necesito un pequeno descanso!", "Que divertido, pero ahora para un poquito!", "Estoy mareado, dame un momento para recuperarme!", "Las vueltas fueron divertidas, pero necesito parar!"};
+static const char *full_band[] = {"Ya suena la banda, vamos a compartir la fiesta!", "Nuestro ritmo comienza, que alegria bailar juntos!", "La banda esta aqui y yo listo para celebrar!", "Vamos con la musica, hoy toca disfrutar!", "Me encanta escuchar la banda junto a mis amigos!", "Que comience la fiesta, tenemos mucho por celebrar!"};
+static const char *encounter_detected[] = {"Senial detectada!", "Hay un amigo cerca!", "Veo a alguien por aqui!", "Un companero se aproxima!", "Alguien viene a saludar!", "Detecto compania cercana!"};
+static const char *encounter_detected_full[] = {"Detecte la senial de un amigo que se acerca!", "Parece que un companero viene a compartir un rato!", "Hay alguien cerca y me alegra recibir su visita!", "Un nuevo amigo se aproxima, voy a saludarlo!"};
+static const char *encounter_hello[] = {"Hola colega!", "Que gusto verte!", "Vamos a jugar juntos!", "Hola amigo, aqui estoy!", "Me alegra encontrarte!", "Hola, vamos a bailar!"};
+static const char *encounter_hello_full[] = {"Hola colega, que alegria encontrarnos por aqui!", "Me alegra verte, vamos a compartir un buen rato!", "Hola amigo, ya estoy listo para jugar contigo!", "Que gusto saludarte, vamos a disfrutar la fiesta!"};
 
 /* Plantillas en Flash para el idioma combinatorio, siempre ASCII para OLED. */
 static const char *slot_openers[] = {"Siempre", "Justo ahora", "Otra vez"};
@@ -196,6 +184,131 @@ static void compose_routine_phrase(char *out, size_t out_size, const char *owner
     size_t len = strlen(out);
     if (len > 14 && len + 3 < out_size)
         strcat(out, "   ");
+}
+
+/** @brief Construye una frase por combinaciones léxicas adecuadas al contexto. */
+static bool compose_context_phrase(ai_speech_context_t ctx, char *out, size_t out_size,
+                                   uint8_t *history)
+{
+    const char *const *left = NULL;
+    const char *const *right = NULL;
+    uint8_t left_count = 0;
+    uint8_t right_count = 0;
+    bool use_pair = true;
+
+    switch (ctx)
+    {
+    case AI_CONTEXT_CARESS_HAPPY:
+        left = mood_subjects;
+        right = mood_states;
+        left_count = (uint8_t)ARR_LEN(mood_subjects);
+        right_count = (uint8_t)ARR_LEN(mood_states);
+        break;
+    case AI_CONTEXT_CARESS_LOVE:
+        left = love_actions;
+        right = love_complements;
+        left_count = (uint8_t)ARR_LEN(love_actions);
+        right_count = (uint8_t)ARR_LEN(love_complements);
+        break;
+    case AI_CONTEXT_IDLE_EXPLORE:
+        left = explore_actions;
+        right = explore_objects;
+        left_count = (uint8_t)ARR_LEN(explore_actions);
+        right_count = (uint8_t)ARR_LEN(explore_objects);
+        break;
+    case AI_CONTEXT_SLEEPY:
+        left = sleep_subjects;
+        right = sleep_states;
+        left_count = (uint8_t)ARR_LEN(sleep_subjects);
+        right_count = (uint8_t)ARR_LEN(sleep_states);
+        break;
+    case AI_CONTEXT_ANGRY_NIGHT:
+        left = angry_openers;
+        right = angry_reasons;
+        left_count = (uint8_t)ARR_LEN(angry_openers);
+        right_count = (uint8_t)ARR_LEN(angry_reasons);
+        break;
+    case AI_CONTEXT_BAND_MEET:
+        left = band_openers;
+        right = band_sounds;
+        left_count = (uint8_t)ARR_LEN(band_openers);
+        right_count = (uint8_t)ARR_LEN(band_sounds);
+        break;
+    case AI_CONTEXT_DIZZY_TICKLES:
+        use_pair = false;
+        break;
+    default:
+        return false;
+    }
+
+    if (!use_pair)
+    {
+        uint8_t i = pick_non_repeating((uint8_t)ARR_LEN(dizzy_phrases), history);
+        snprintf(out, out_size, "%s", dizzy_phrases[i]);
+        return true;
+    }
+
+    uint8_t combinations = (uint8_t)(left_count * right_count);
+    uint8_t choice = pick_non_repeating(combinations, history);
+    snprintf(out, out_size, "%s %s", left[choice / right_count], right[choice % right_count]);
+    return true;
+}
+
+/** @brief Selecciona una forma de decir lo mismo segun la etapa del vinculo. */
+static bool compose_level_phrase(ai_speech_context_t ctx, uint8_t level, char *out,
+                                 size_t out_size, uint8_t *history)
+{
+    const char *const *items = NULL;
+    uint8_t count = 0;
+#define SELECT_PHRASES(array) do { items = (array); count = (uint8_t)ARR_LEN(array); } while (0)
+    if (level == 3)
+        return compose_context_phrase(ctx, out, out_size, history);
+
+    switch (ctx)
+    {
+    case AI_CONTEXT_CARESS_HAPPY:
+        if (level <= 1) SELECT_PHRASES(simple_happy);
+        else if (level == 2) SELECT_PHRASES(level2_happy);
+        else SELECT_PHRASES(full_happy);
+        break;
+    case AI_CONTEXT_CARESS_LOVE:
+        if (level <= 1) SELECT_PHRASES(simple_love);
+        else if (level == 2) SELECT_PHRASES(level2_love);
+        else SELECT_PHRASES(full_love);
+        break;
+    case AI_CONTEXT_IDLE_EXPLORE:
+        if (level <= 1) SELECT_PHRASES(simple_explore);
+        else if (level == 2) SELECT_PHRASES(level2_explore);
+        else SELECT_PHRASES(full_explore);
+        break;
+    case AI_CONTEXT_SLEEPY:
+        if (level <= 1) SELECT_PHRASES(simple_sleep);
+        else if (level == 2) SELECT_PHRASES(level2_sleep);
+        else SELECT_PHRASES(full_sleep);
+        break;
+    case AI_CONTEXT_ANGRY_NIGHT:
+        if (level <= 1) SELECT_PHRASES(simple_angry);
+        else if (level == 2) SELECT_PHRASES(level2_angry);
+        else SELECT_PHRASES(full_angry);
+        break;
+    case AI_CONTEXT_DIZZY_TICKLES:
+        if (level <= 1) SELECT_PHRASES(simple_dizzy);
+        else if (level == 2) SELECT_PHRASES(level2_dizzy);
+        else SELECT_PHRASES(full_dizzy);
+        break;
+    case AI_CONTEXT_BAND_MEET:
+        if (level <= 1) SELECT_PHRASES(simple_band);
+        else if (level == 2) SELECT_PHRASES(level2_band);
+        else SELECT_PHRASES(full_band);
+        break;
+    default:
+        return false;
+    }
+#undef SELECT_PHRASES
+
+    uint8_t i = pick_non_repeating(count, history);
+    snprintf(out, out_size, "%s", items[i]);
+    return true;
 }
 
 /* ============================================================================
@@ -278,6 +391,7 @@ static uint16_t local_day_stamp(const struct tm *ti)
 
 void robot_ai_init(void)
 {
+    pending_evolution_milestone = 0;
     if (!brain_mutex)
         brain_mutex = xSemaphoreCreateMutex();
     memset(&brain, 0, sizeof(brain));
@@ -316,7 +430,7 @@ void robot_ai_init(void)
         if (robot_ai_is_night_sleep_hours())
         {
             eyes_ui_set_state(EYES_STATE_ANGRY);
-            /* `robot_ai_speak` dispara `EFFECT_ANGRY` y la frase de protesta */
+            /* La frase de protesta y su voz se generan desde el mismo contexto. */
             robot_ai_speak(AI_CONTEXT_ANGRY_NIGHT, 3500);
         }
         else if (brain.last_seen_epoch > 1700000000)
@@ -347,9 +461,22 @@ void robot_ai_record_interaction(uint8_t bond_gain, bool fast_tap)
     if (bond_gain > 0 && (last_valid_bond_us == 0 ||
                           now_us - last_valid_bond_us >= BOND_GAIN_COOLDOWN_US))
     {
+        uint16_t previous_bond = brain.bond_score;
         uint32_t next_bond = (uint32_t)brain.bond_score + bond_gain;
         brain.bond_score = (next_bond > 1000U) ? 1000U : (uint16_t)next_bond;
         last_valid_bond_us = now_us;
+        if (previous_bond < 200U && brain.bond_score >= 200U &&
+            !(brain.milestone_flags & MILESTONE_MID_LEVEL_2))
+        {
+            brain.milestone_flags |= MILESTONE_MID_LEVEL_2;
+            pending_evolution_milestone = 200U;
+        }
+        else if (previous_bond < 600U && brain.bond_score >= 600U &&
+                 !(brain.milestone_flags & MILESTONE_MID_LEVEL_3))
+        {
+            brain.milestone_flags |= MILESTONE_MID_LEVEL_3;
+            pending_evolution_milestone = 600U;
+        }
         if (brain.bond_score >= 80)
             brain.milestone_flags |= MILESTONE_FIRST_LINK;
         if (brain.bond_score >= 950)
@@ -380,6 +507,20 @@ void robot_ai_record_interaction(uint8_t bond_gain, bool fast_tap)
     brain_dirty = true;
     if (brain_mutex)
         xSemaphoreGive(brain_mutex);
+}
+
+bool robot_ai_take_evolution_milestone(uint16_t *out_bond)
+{
+    if (brain_mutex)
+        xSemaphoreTake(brain_mutex, portMAX_DELAY);
+    uint16_t milestone = pending_evolution_milestone;
+    pending_evolution_milestone = 0;
+    if (brain_mutex)
+        xSemaphoreGive(brain_mutex);
+
+    if (out_bond)
+        *out_bond = milestone;
+    return milestone != 0;
 }
 
 void robot_ai_record_band_session(void)
@@ -486,6 +627,7 @@ void robot_ai_set_bond_for_test(uint16_t new_bond)
 {
     if (brain_mutex)
         xSemaphoreTake(brain_mutex, portMAX_DELAY);
+    pending_evolution_milestone = 0;
     brain.bond_score = (new_bond > 1000U) ? 1000U : new_bond;
     if (brain.bond_score >= 80)
         brain.milestone_flags |= MILESTONE_FIRST_LINK;
@@ -502,6 +644,7 @@ void robot_ai_reset_memory(void)
 {
     if (brain_mutex)
         xSemaphoreTake(brain_mutex, portMAX_DELAY);
+    pending_evolution_milestone = 0;
     memset(&brain, 0, sizeof(brain));
     brain.magic = BRAIN_MAGIC;
     brain.bond_score = 40;
@@ -574,131 +717,120 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
     if (brain_mutex) xSemaphoreGive(brain_mutex);
 
     uint8_t lvl = robot_ai_get_level();
-    bool is_study_ctx = (ctx == AI_CONTEXT_STUDY_START ||
-                         ctx == AI_CONTEXT_STUDY_EYE20 ||
-                         ctx == AI_CONTEXT_STUDY_DONE);
-    bool is_wakeup_ctx = (ctx == AI_CONTEXT_WAKEUP_DAY || ctx == AI_CONTEXT_WAKEUP_NIGHT);
-    bool is_encounter_ctx = (ctx == AI_CONTEXT_ENCOUNTER_DETECTED || ctx == AI_CONTEXT_ENCOUNTER_HELLO);
 
     /* ------------------------------------------------------------------------
-     * 1. MODO CACHORRO (NIVEL 1):
-     *    No muestra texto en pantalla (salvo alertas útiles de Estudio/Pomodoro),
-     *    pero sí emite balbuceos agudos R2-D2/M-O o gruñido nocturno.
-     * ------------------------------------------------------------------------ */
-    if (lvl <= 1 && !is_study_ctx && !is_wakeup_ctx && !is_encounter_ctx)
-    {
-        if (ctx == AI_CONTEXT_ANGRY_NIGHT)
-        {
-            robot_audio_play_effect(EFFECT_ANGRY);
-        }
-        else if (ctx == AI_CONTEXT_GREETING_BACK || ctx == AI_CONTEXT_IDLE_EXPLORE)
-        {
-            robot_audio_speak_r2d2(NULL, lvl);
-        }
-        return;
-    }
-
-    /* ------------------------------------------------------------------------
-     * 2. CONSTRUCCIÓN DE TEXTO EVOLUTIVO (NIVELES 2 AL 4 Y MODO ESTUDIO)
+     * 1. TEXTO EVOLUTIVO: todos los sonidos expresivos tienen una frase visible.
+     *    Nivel 1 usa palabras breves; nivel 4 usa oraciones completas.
      * ------------------------------------------------------------------------ */
     char owner[16] = {0};
     web_portal_get_owner_name(owner, sizeof(owner));
     bool use_owner = (owner[0] != '\0' && lvl >= 3);
     bool gentle_personality = touch_speed < 42;
 
-    char msg[48] = {0};
+    char msg[80] = {0};
     uint8_t *hist = &last_idx_per_ctx[(ctx < MAX_SPEECH_CTX) ? ctx : 0];
 
     switch (ctx)
     {
     case AI_CONTEXT_GREETING_BACK:
-        if (use_owner)
+        if (lvl <= 1)
+        {
+            uint8_t i = pick_non_repeating((uint8_t)ARR_LEN(simple_greeting), hist);
+            snprintf(msg, sizeof(msg), "%s", simple_greeting[i]);
+        }
+        else if (lvl >= 4 && use_owner)
+            snprintf(msg, sizeof(msg), "Que alegria verte otra vez, %s!   ", owner);
+        else if (lvl >= 4)
+            snprintf(msg, sizeof(msg), "Que alegria verte otra vez!");
+        else if (use_owner)
             snprintf(msg, sizeof(msg), "Volviste, %s!   ", owner);
         else
             snprintf(msg, sizeof(msg), "Hola de nuevo!");
         break;
 
     case AI_CONTEXT_CARESS_HAPPY:
-        if (use_owner && (esp_random() % 100) < 55)
-        {
-            uint8_t i = pick_non_repeating(ARR_LEN(phrases_happy_owner), hist);
-            snprintf(msg, sizeof(msg), phrases_happy_owner[i], owner);
-            strcat(msg, "   ");
-        }
-        else
-        {
-            uint8_t i = pick_non_repeating(ARR_LEN(phrases_happy), hist);
-            snprintf(msg, sizeof(msg), "%s", phrases_happy[i]);
-        }
+        (void)compose_level_phrase(ctx, lvl, msg, sizeof(msg), hist);
         break;
 
     case AI_CONTEXT_CARESS_LOVE:
-        if (use_owner && (esp_random() % 100) < (gentle_personality ? 90 : 65))
+        if (lvl >= 4 && use_owner && (esp_random() % 100U) < (gentle_personality ? 75U : 55U))
         {
-            uint8_t i = pick_non_repeating(ARR_LEN(phrases_love_owner), hist);
-            snprintf(msg, sizeof(msg), phrases_love_owner[i], owner);
-            strcat(msg, "   ");
+            uint8_t i = pick_non_repeating((uint8_t)ARR_LEN(full_love_owner), hist);
+            snprintf(msg, sizeof(msg), full_love_owner[i], owner);
         }
         else
         {
-            uint8_t i = pick_non_repeating(ARR_LEN(phrases_love), hist);
-            snprintf(msg, sizeof(msg), "%s", phrases_love[i]);
+            (void)compose_level_phrase(ctx, lvl, msg, sizeof(msg), hist);
+        }
+        if (lvl == 3 && use_owner && (esp_random() % 100U) < (gentle_personality ? 75U : 55U))
+        {
+            size_t used = strlen(msg);
+            snprintf(msg + used, sizeof(msg) - used, ", %s!   ", owner);
         }
         break;
 
     case AI_CONTEXT_DIZZY_TICKLES:
-    {
-        uint8_t i = pick_non_repeating(ARR_LEN(phrases_dizzy), hist);
-        snprintf(msg, sizeof(msg), "%s", phrases_dizzy[i]);
+        (void)compose_level_phrase(ctx, lvl, msg, sizeof(msg), hist);
         break;
-    }
 
     case AI_CONTEXT_ANGRY_NIGHT:
-    {
-        uint8_t i = pick_non_repeating(ARR_LEN(phrases_angry), hist);
-        snprintf(msg, sizeof(msg), "%s", phrases_angry[i]);
+        (void)compose_level_phrase(ctx, lvl, msg, sizeof(msg), hist);
         break;
-    }
 
     case AI_CONTEXT_SLEEPY:
-    {
-        uint8_t i = pick_non_repeating(ARR_LEN(phrases_sleepy), hist);
-        snprintf(msg, sizeof(msg), "%s", phrases_sleepy[i]);
+        (void)compose_level_phrase(ctx, lvl, msg, sizeof(msg), hist);
         break;
-    }
 
     case AI_CONTEXT_BAND_MEET:
     {
-        if (lvl >= 3 && band_sessions >= 3 && (esp_random() % 100) < 40)
+        if (lvl == 3 && band_sessions >= 3 && (esp_random() % 100) < 40)
         {
             snprintf(msg, sizeof(msg), "Viva Oruro!   ");
             break;
         }
-        uint8_t i = pick_non_repeating(ARR_LEN(phrases_band), hist);
-        snprintf(msg, sizeof(msg), "%s", phrases_band[i]);
+        (void)compose_level_phrase(ctx, lvl, msg, sizeof(msg), hist);
         break;
     }
+
+    case AI_CONTEXT_IDLE_EXPLORE:
+        (void)compose_level_phrase(ctx, lvl, msg, sizeof(msg), hist);
+        break;
 
     case AI_CONTEXT_STUDY_START:
     {
         focus_config_t cfg;
         web_portal_get_focus_config(&cfg);
         const char *verb = cfg.work_mode ? "A trabajar" : "A estudiar";
-        snprintf(msg, sizeof(msg), use_owner ? "%s, %s!   " : "%s!", verb, owner);
+        if (lvl >= 4 && use_owner)
+            snprintf(msg, sizeof(msg), "Vamos a empezar con calma, %s; hoy toca %s!   ", owner, cfg.work_mode ? "trabajar" : "estudiar");
+        else if (lvl >= 4)
+            snprintf(msg, sizeof(msg), "Vamos a empezar con calma; hoy toca %s!", cfg.work_mode ? "trabajar" : "estudiar");
+        else
+            snprintf(msg, sizeof(msg), use_owner ? "%s, %s!   " : "%s!", verb, owner);
         break;
     }
 
     case AI_CONTEXT_STUDY_EYE20:
-        snprintf(msg, sizeof(msg), use_owner ? "%s, mira lejos   " : "Mira lejos 20s", owner);
+        if (lvl >= 4)
+            snprintf(msg, sizeof(msg), use_owner ? "%s, descansa la vista y mira lejos por 20 segundos!   " : "Descansa la vista y mira lejos por 20 segundos!", owner);
+        else
+            snprintf(msg, sizeof(msg), use_owner ? "%s, mira lejos   " : "Mira lejos 20s", owner);
         break;
 
     case AI_CONTEXT_STUDY_DONE:
-        snprintf(msg, sizeof(msg), use_owner ? "Bien hecho, %s!   " : "Tiempo listo!", owner);
+        if (lvl >= 4)
+            snprintf(msg, sizeof(msg), use_owner ? "Buen trabajo, %s; terminaste este bloque, ahora descansa!   " : "Buen trabajo, terminaste este bloque; ahora descansa!", owner);
+        else
+            snprintf(msg, sizeof(msg), use_owner ? "Bien hecho, %s!   " : "Tiempo listo!", owner);
         break;
 
     case AI_CONTEXT_WAKEUP_DAY:
     {
-        if (use_owner && (esp_random() % 2U))
+        if (lvl >= 4 && use_owner)
+            snprintf(msg, sizeof(msg), "Que bueno despertar y comenzar un nuevo dia contigo, %s!   ", owner);
+        else if (lvl >= 4)
+            snprintf(msg, sizeof(msg), "Que bueno despertar y comenzar un nuevo dia lleno de aventuras!");
+        else if (use_owner && (esp_random() % 2U))
             snprintf(msg, sizeof(msg), "Listo para jugar, %s!   ", owner);
         else
         {
@@ -712,7 +844,12 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
     {
         struct tm ti = {0};
         if (robot_time_get_local(&ti))
-            snprintf(msg, sizeof(msg), "Mmm... %02d:%02d, a dormir...", ti.tm_hour, ti.tm_min);
+        {
+            if (lvl >= 4)
+                snprintf(msg, sizeof(msg), "Son las %02d:%02d y todavia es hora de dormir tranquilamente...", ti.tm_hour, ti.tm_min);
+            else
+                snprintf(msg, sizeof(msg), "Mmm... %02d:%02d, a dormir...", ti.tm_hour, ti.tm_min);
+        }
         else
         {
             uint8_t i = pick_non_repeating((uint8_t)ARR_LEN(phrases_wakeup_night), hist);
@@ -722,11 +859,29 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
     }
 
     case AI_CONTEXT_ENCOUNTER_DETECTED:
-        snprintf(msg, sizeof(msg), "Senial detectada!");
+        if (lvl >= 4)
+        {
+            uint8_t i = pick_non_repeating((uint8_t)ARR_LEN(encounter_detected_full), hist);
+            snprintf(msg, sizeof(msg), "%s", encounter_detected_full[i]);
+        }
+        else
+        {
+            uint8_t i = pick_non_repeating((uint8_t)ARR_LEN(encounter_detected), hist);
+            snprintf(msg, sizeof(msg), "%s", encounter_detected[i]);
+        }
         break;
 
     case AI_CONTEXT_ENCOUNTER_HELLO:
-        snprintf(msg, sizeof(msg), "Hola colega!");
+        if (lvl >= 4)
+        {
+            uint8_t i = pick_non_repeating((uint8_t)ARR_LEN(encounter_hello_full), hist);
+            snprintf(msg, sizeof(msg), "%s", encounter_hello_full[i]);
+        }
+        else
+        {
+            uint8_t i = pick_non_repeating((uint8_t)ARR_LEN(encounter_hello), hist);
+            snprintf(msg, sizeof(msg), "%s", encounter_hello[i]);
+        }
         break;
 
     default:
@@ -734,6 +889,7 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
         uint8_t i = pick_non_repeating(ARR_LEN(phrases_idle), hist);
         snprintf(msg, sizeof(msg), "%s", phrases_idle[i]);
         break;
+    }
     }
 
     if (lvl >= 3 && use_owner && ctx == AI_CONTEXT_IDLE_EXPLORE)
@@ -770,22 +926,19 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
     {
         snprintf(msg, sizeof(msg), "Orgullo de Oruro, %s!   ", owner);
     }
-    else if (lvl >= 3 && band_sessions >= 3 && use_owner && ctx == AI_CONTEXT_BAND_MEET &&
+    else if (lvl == 3 && band_sessions >= 3 && use_owner && ctx == AI_CONTEXT_BAND_MEET &&
              (esp_random() % 100U) < 30)
     {
         snprintf(msg, sizeof(msg), "Veteranos de banda!   ");
     }
-    }
 
     eyes_ui_say(msg, duration_ms);
 
-    /* ------------------------------------------------------------------------
-     * 3. ACOPLAMIENTO DE AUDIO CONTEXTUAL (SIN SOLAPAR EFECTOS DE CARICIA)
-     * ------------------------------------------------------------------------ */
+    /* Voz sintetizada basada en el mismo texto que aparece en pantalla. */
     switch (ctx)
     {
     case AI_CONTEXT_ANGRY_NIGHT:
-        robot_audio_play_effect(EFFECT_ANGRY);
+        robot_audio_speak_r2d2(msg, lvl);
         break;
 
     case AI_CONTEXT_STUDY_EYE20:
@@ -803,12 +956,13 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
     case AI_CONTEXT_WAKEUP_NIGHT:
     case AI_CONTEXT_ENCOUNTER_DETECTED:
     case AI_CONTEXT_ENCOUNTER_HELLO:
+    case AI_CONTEXT_BAND_MEET:
+    case AI_CONTEXT_CARESS_HAPPY:
+    case AI_CONTEXT_CARESS_LOVE:
+    case AI_CONTEXT_DIZZY_TICKLES:
+    case AI_CONTEXT_SLEEPY:
         robot_audio_speak_r2d2(msg, lvl);
         break;
-
-    case AI_CONTEXT_SLEEPY:
-        /* En reposo nocturno/diurno solo habla con R2-D2 si aún no arrancó el ronquido */
-         robot_audio_speak_r2d2(msg, lvl);
 
     default:
         /* CARESS_HAPPY, CARESS_LOVE, DIZZY_TICKLES y BAND_MEET ya disparan su

@@ -49,6 +49,9 @@ void robot_ai_init(void);
 /** @brief Registra una interacción positiva (caricia, juego o música) y actualiza rutina horaria. */
 void robot_ai_record_interaction(uint8_t bond_gain, bool fast_tap);
 
+/** @brief Consume una sola vez el hito de vínculo de 200 o 600 puntos, si está pendiente. */
+bool robot_ai_take_evolution_milestone(uint16_t *out_bond);
+
 /** @brief Registra un encuentro en banda con otros robots. */
 void robot_ai_record_band_session(void);
 

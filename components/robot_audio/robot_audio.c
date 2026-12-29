@@ -2,7 +2,7 @@
  * @file robot_audio.c
  * @brief Implementación del controlador de audio, selector aleatorio anti-repetición
  *        de variantes (`audio_effects.h`) y sintetizador vocal dinámico estilo
- *        R2-D2 / M-O (WALL-E) sincronizado con la lectura del texto en pantalla.
+ *        R2-D2 / M-O (WALL-E) generado a partir del texto visible en pantalla.
  */
 
 #include "robot_audio.h"
@@ -15,7 +15,11 @@
 
 #include "esp_log.h"
 #include "esp_random.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
 #include <string.h>
+#include <stdio.h>
 
 static const char *TAG = "ROBOT_AUDIO";
 static bool audio_enabled = true;
@@ -31,10 +35,31 @@ static uint8_t last_variant_per_effect[AUDIO_EFFECT_COUNT] = {
 
 /**
  * @brief Buffer en RAM para sintetizar frases silábicas R2-D2 / M-O en tiempo real.
- *        56 notas permiten hasta 13 sílabas completas (~1.8 a 2.7 segundos),
- *        acompañando el tiempo de lectura del texto en la franja amarilla.
+ *        192 notas permiten hasta 48 sílabas sintetizadas para cubrir oraciones largas del nivel 4.
  */
-#define VOICE_BUF_MAX_NOTES 56
+#define VOICE_BUF_MAX_NOTES 192
+#define VOICE_TEXT_MAX_LEN 96
+
+typedef struct
+{
+    char text[VOICE_TEXT_MAX_LEN];
+    uint8_t level;
+} voice_request_t;
+
+static QueueHandle_t voice_queue = NULL;
+
+static void synthesize_r2d2(const char *text, uint8_t level);
+
+static void voice_worker_task(void *arg)
+{
+    (void)arg;
+    voice_request_t request;
+    while (true)
+    {
+        if (xQueueReceive(voice_queue, &request, portMAX_DELAY) == pdTRUE)
+            synthesize_r2d2(request.text, request.level);
+    }
+}
 
 /* ============================================================================
  * SELECTOR ALEATORIO ANTI-REPETICIÓN DE VARIANTES
@@ -74,6 +99,19 @@ static void play_random_variant(audio_effect_t effect,
 void robot_audio_init(void)
 {
     sound_engine_init();
+    if (!voice_queue)
+    {
+        voice_queue = xQueueCreate(1, sizeof(voice_request_t));
+        if (!voice_queue || xTaskCreate(voice_worker_task, "voice_synth", 4096, NULL, 4, NULL) != pdPASS)
+        {
+            ESP_LOGE(TAG, "No se pudo crear la tarea de síntesis vocal.");
+            if (voice_queue)
+            {
+                vQueueDelete(voice_queue);
+                voice_queue = NULL;
+            }
+        }
+    }
     bool sound_enabled = robot_settings_nvs_get(SETTINGS_KEY_SOUND);
     robot_audio_set_enabled(sound_enabled);
     ESP_LOGI(TAG, "Módulo de audio inicializado (Sonido %s)", sound_enabled ? "ON" : "OFF");
@@ -174,6 +212,22 @@ void robot_audio_play_effect(audio_effect_t effect)
  * ============================================================================ */
 
 void robot_audio_speak_r2d2(const char *text, uint8_t level)
+{
+    if (!audio_enabled)
+        return;
+
+    if (!voice_queue)
+        return;
+
+    voice_request_t request = {.level = level};
+    if (text)
+        snprintf(request.text, sizeof(request.text), "%s", text);
+
+    /* Reemplaza una petición aún pendiente; nunca sintetizar desde Tmr Svc. */
+    (void)xQueueOverwrite(voice_queue, &request);
+}
+
+static void synthesize_r2d2(const char *text, uint8_t level)
 {
     if (!audio_enabled)
         return;
@@ -298,17 +352,20 @@ void robot_audio_speak_r2d2(const char *text, uint8_t level)
             }
         }
 
-        uint16_t dur1 = (uint16_t)(48 + ((syllable_hash >> 3) % 18));
-        uint16_t dur2 = (uint16_t)(52 + ((syllable_hash >> 11) % 18));
-        uint16_t dur3 = (uint16_t)(60 + ((syllable_hash >> 19) % 24));
+        /* Silabas deliberadas: chirp ascendente/descendente tipo R2-D2/M-O, no trino veloz. */
+        uint16_t dur1 = (uint16_t)(62 + ((syllable_hash >> 3) % 17));
+        uint16_t dur2 = (uint16_t)(70 + ((syllable_hash >> 11) % 19));
+        uint16_t dur3 = (uint16_t)(80 + ((syllable_hash >> 19) % 23));
 
         voice_buf[idx++] = (sound_note_t){f1, dur1};
         voice_buf[idx++] = (sound_note_t){f2, dur2};
         voice_buf[idx++] = (sound_note_t){f3, dur3};
 
+        bool word_end = (text && word_count && s + 1U < syllables &&
+                 syllable_word[s] != syllable_word[s + 1U]);
         uint16_t gap = (s == syllables - 1)
-                           ? 180
-                           : (uint16_t)(45 + ((syllable_hash >> 5) % 36));
+                           ? 220
+                           : (word_end ? 125 : (uint16_t)(55 + ((syllable_hash >> 5) % 26)));
         voice_buf[idx++] = (sound_note_t){0, gap};
     }
 
