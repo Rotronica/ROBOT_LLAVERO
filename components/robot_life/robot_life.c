@@ -55,7 +55,7 @@ static const char *TAG = "ROBOT_LIFE";
 #define HEARTBEAT_TICK_MS        30000  /**< Ciclo vital de 30 s (metabolismo diurno y autoguardado) */
 #define BAND_IDLE_TIMEOUT_TICKS  20     /**< 10 min sin compañeros en Modo Encuentro -> auto-apaga radio */
 #define REACTION_HOLD_MS         3400   /**< Duración base de expresión reactiva diurna */
-#define NIGHT_DROWSY_HOLD_MS     30000  /**< Tiempo exacto encendido de noche antes de dormirse (30 s) */
+#define NIGHT_DROWSY_HOLD_MS     80000  /**< Tiempo exacto encendido de noche antes de dormirse (80s = 1min:20seg) */
 #define NIGHT_ANGRY_HOLD_MS      3500   /**< Duración breve de protesta (`ANGRY`) antes de volver a ojos chinos */
 #define NIGHT_NOD_DROWSY_MS      4800   /**< Tiempo con "ojos chinos" antes de cabecear cerrando los ojos */
 #define NIGHT_NOD_CLOSED_MS      2000   /**< Tiempo con ojos cerrados (`EYES_STATE_SLEEP`) en cada cabeceo */

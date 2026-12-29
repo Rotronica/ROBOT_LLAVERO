@@ -1,14 +1,14 @@
 /**
  * @file robot_ai.c
- * @brief Cerebro evolutivo de Ignacio con Motor Combinatorio de Lenguaje,
- *        Filtro Anti-Repetición y Conciencia Horaria Nocturna.
+ * @brief Cerebro evolutivo de Ignacio con banco de expresiones cortas de lectura rápida,
+ *        selector anti-repetición estilo micro-gestos y consolidación de hábitos en 48 bytes.
  *
- * REGLAS DE COMUNICACIÓN:
- * - Nivel 1 (Cachorro): No muestra texto en pantalla; se expresa solo con ojos y sonidos.
- * - Nivel 2..4: Construye ideas dinámicas sin repetir las últimas 10 frases y emite una
- *   señal sonora suave cada vez que aparece texto nuevo en la franja amarilla.
- * - Arranque Nocturno: Si se enciende/reinicia en horario de sueño (ej. 2:00 AM),
- *   reacciona molesto/soñoliento (`EYES_STATE_ANGRY`) antes de volver a calmarse.
+ * REGLAS DE LEGIBILIDAD EN OLED (`91x14 px` en franja amarilla):
+ * - Cada intervención muestra UNA sola idea corta (`<= 20 caracteres`) para que pueda
+ *   leerse completa sin cortes ni superposiciones.
+ * - Usa únicamente ASCII estándar (sin `¡`, `¿`, `ñ` ni tildes) para evitar cuadros `[]`
+ *   en la fuente `Montserrat 12` de LVGL.
+ * - Garantiza que dos toques consecutivos nunca muestren la misma frase.
  */
 
 #include "robot_ai.h"
@@ -29,7 +29,6 @@ static const char *TAG = "ROBOT_AI";
 #define NVS_AI_KEY_BLOB    "brain_v1"
 #define BRAIN_MAGIC        0x49474E31UL
 #define AUTOSAVE_PERIOD_S  600
-#define HISTORY_SIZE       10
 
 typedef struct __attribute__((packed))
 {
@@ -50,90 +49,98 @@ static uint8_t today_activity[24] = {0};
 static bool brain_dirty = false;
 static uint32_t secs_since_save = 0;
 
-static uint32_t recent_hashes[HISTORY_SIZE] = {0};
-static uint8_t history_idx = 0;
+/* Guarda el índice de la última frase usada por contexto para no repetir en toques seguidos */
+static uint8_t last_idx_per_ctx[12] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
-/* Bancos léxicos para construcción combinatoria de ideas */
-static const char *lex_greet_open[] = {
-    "¡Por fin llegas", "¡Que alegria", "¡Hola de nuevo", "¡Te estaba esperando",
-    "¡Volviste", "¡Que bueno verte"
+/* ============================================================================
+ * FRASES CORTAS POR CONTEXTO (1 SOLA IDEA POR TOQUE, SIN SÍMBOLOS INVERTIDOS)
+ * ============================================================================ */
+
+static const char *phrases_happy[] = {
+    "Que bien!",
+    "Me gusta!",
+    "Estoy feliz!",
+    "Genial!",
+    "Mas mimos!",
+    "Que agradable!"
 };
 
-static const char *lex_happy_adj[] = {
-    "genial", "super contento", "muy comodo", "con mucha energia",
-    "alegre", "encantado", "a gusto"
+static const char *phrases_happy_owner[] = {
+    "Que bien, %s!",
+    "Gracias, %s!",
+    "Genial, %s!",
+    "Me alegra, %s!"
 };
 
-static const char *lex_happy_act[] = {
-    "Me encanta estar contigo", "Eso se siente muy bien", "Que buen momento",
-    "Me sube el animo", "Siempre me alegras el dia", "Que agradable compania"
+static const char *phrases_love[] = {
+    "Te quiero!",
+    "Eres genial!",
+    "Mi favorito!",
+    "Que carinio!"
 };
 
-static const char *lex_love_core[] = {
-    "Eres mi persona favorita", "Confio mucho en ti", "Que gran equipo hacemos",
-    "Me haces sentir muy bien", "Siempre cuentas conmigo", "Eres el mejor companero"
+static const char *phrases_love_owner[] = {
+    "Te quiero, %s!",
+    "Mi amigo %s!",
+    "Grande, %s!",
+    "Que bien, %s!"
 };
 
-static const char *lex_idle_obs[] = {
-    "Todo tranquilo por aqui", "Mirando alrededor", "Escuchando el ambiente",
-    "Pensando en que haremos hoy", "Analizando el escritorio", "Un dia interesante",
-    "Aqui atento a todo", "Disfrutando el momento"
+static const char *phrases_idle[] = {
+    "Todo bien...",
+    "Observando...",
+    "Que calma...",
+    "Aqui estoy...",
+    "Explorando...",
+    "Atento..."
 };
 
-static const char *lex_idle_question[] = {
-    "¿Todo bien", "¿Que planes tienes", "¿Trabajamos un rato",
-    "¿Como va tu dia", "¿Necesitas compania"
+static const char *phrases_sleepy[] = {
+    "Que suenio...",
+    "A dormir...",
+    "Bostezando...",
+    "Tengo suenio...",
+    "Zzz... Zzz..."
 };
 
-static const char *lex_sleepy_phrases[] = {
-    "Me pesa un poco el sueno", "Hora de recargar baterias", "Bostezando un poquito",
-    "Que calma para descansar", "Voy cerrando los ojos"
+static const char *phrases_angry[] = {
+    "Tengo suenio!",
+    "Shh... tarde!",
+    "Deja dormir!",
+    "Que suenio!"
 };
 
-static const char *lex_dizzy_phrases[] = {
-    "¡Para, me das vueltas!", "¡Cuantas cosquillas!", "¡Todo me gira jajaja!",
-    "¡Demasiada velocidad!"
+static const char *phrases_dizzy[] = {
+    "Me mareo!",
+    "Da vueltas!",
+    "Cosquillas!",
+    "Jajaja para!"
 };
 
-static const char *lex_angry_phrases[] = {
-    "¡Oye, estaba durmiendo!", "¡Shh, es muy tarde!", "¡Dejame descansar un poco!",
-    "¡Que susto me diste!"
-};
-
-static const char *lex_band_phrases[] = {
-    "¡Que buen ritmo!", "¡Siento la musica!", "¡A celebrar juntos!",
-    "¡Suena increible!"
+static const char *phrases_band[] = {
+    "A bailar!",
+    "Que ritmo!",
+    "Viva la fiesta!",
+    "Suena bien!"
 };
 
 #define ARR_LEN(a) (sizeof(a) / sizeof((a)[0]))
-#define PICK(a)    ((a)[esp_random() % ARR_LEN(a)])
 
-static uint32_t fnv1a_hash(const char *s)
+/** @brief Elige un índice aleatorio distinto al anterior (`last_idx`) para evitar repetición. */
+static uint8_t pick_non_repeating(uint8_t count, uint8_t *last_idx)
 {
-    uint32_t h = 2166136261UL;
-    while (*s)
-    {
-        h ^= (uint8_t)(*s++);
-        h *= 16777619UL;
-    }
-    return h;
+    if (count <= 1)
+        return 0;
+    uint8_t idx = (uint8_t)(esp_random() % count);
+    if (idx == *last_idx)
+        idx = (uint8_t)((idx + 1) % count);
+    *last_idx = idx;
+    return idx;
 }
 
-static bool is_recently_said(uint32_t h)
-{
-    for (int i = 0; i < HISTORY_SIZE; i++)
-    {
-        if (recent_hashes[i] == h)
-            return true;
-    }
-    return false;
-}
-
-static void remember_said(uint32_t h)
-{
-    recent_hashes[history_idx] = h;
-    history_idx = (history_idx + 1) % HISTORY_SIZE;
-}
+/* ============================================================================
+ * PERSISTENCIA NVS Y CONSOLIDACIÓN DIARIA
+ * ============================================================================ */
 
 static void save_brain_to_nvs(void)
 {
@@ -168,107 +175,6 @@ static void consolidate_daily_routines(int current_yday)
     brain_dirty = true;
 }
 
-static void compose_candidate(ai_speech_context_t ctx, uint8_t level, const char *owner,
-                              char *out, size_t out_size)
-{
-    bool has_owner = (owner && owner[0] != '\0');
-    uint32_t r = esp_random() % 100;
-
-    /* NIVEL 2: Ideas cortas de 2-3 palabras */
-    if (level == 2 && ctx != AI_CONTEXT_STUDY_START && ctx != AI_CONTEXT_STUDY_EYE20 && ctx != AI_CONTEXT_STUDY_DONE)
-    {
-        switch (ctx)
-        {
-        case AI_CONTEXT_GREETING_BACK: snprintf(out, out_size, "¡Hola de nuevo!"); break;
-        case AI_CONTEXT_CARESS_HAPPY:  snprintf(out, out_size, "Me siento %s", PICK(lex_happy_adj)); break;
-        case AI_CONTEXT_CARESS_LOVE:   snprintf(out, out_size, "¡Que buen amigo!"); break;
-        case AI_CONTEXT_DIZZY_TICKLES: snprintf(out, out_size, "¡Me mareo!"); break;
-        case AI_CONTEXT_ANGRY_NIGHT:   snprintf(out, out_size, "¡Es muy tarde!"); break;
-        case AI_CONTEXT_SLEEPY:        snprintf(out, out_size, "Que sueno... Zzz"); break;
-        case AI_CONTEXT_BAND_MEET:     snprintf(out, out_size, "¡A bailar!"); break;
-        default:                       snprintf(out, out_size, "%s...", PICK(lex_idle_obs)); break;
-        }
-        return;
-    }
-
-    /* NIVELES 3 Y 4: Combinación dinámica de sujeto + predicado + nombre del dueño */
-    switch (ctx)
-    {
-    case AI_CONTEXT_GREETING_BACK:
-        if (has_owner)
-            snprintf(out, out_size, "%s, %s!   ", PICK(lex_greet_open), owner);
-        else
-            snprintf(out, out_size, "%s!   ", PICK(lex_greet_open));
-        break;
-
-    case AI_CONTEXT_CARESS_HAPPY:
-        if (r < 45 && has_owner)
-            snprintf(out, out_size, "Me siento %s, %s   ", PICK(lex_happy_adj), owner);
-        else if (r < 75)
-            snprintf(out, out_size, "%s!   ", PICK(lex_happy_act));
-        else
-            snprintf(out, out_size, "Estoy %s hoy   ", PICK(lex_happy_adj));
-        break;
-
-    case AI_CONTEXT_CARESS_LOVE:
-        if (has_owner && r < 60)
-            snprintf(out, out_size, "%s, %s   ", PICK(lex_love_core), owner);
-        else
-            snprintf(out, out_size, "%s!   ", PICK(lex_love_core));
-        break;
-
-    case AI_CONTEXT_DIZZY_TICKLES:
-        snprintf(out, out_size, "%s   ", PICK(lex_dizzy_phrases));
-        break;
-
-    case AI_CONTEXT_ANGRY_NIGHT:
-        if (has_owner && r < 50)
-            snprintf(out, out_size, "%s (%s)   ", PICK(lex_angry_phrases), owner);
-        else
-            snprintf(out, out_size, "%s   ", PICK(lex_angry_phrases));
-        break;
-
-    case AI_CONTEXT_IDLE_EXPLORE:
-    {
-        struct tm ti;
-        bool synced = robot_time_get_local(&ti);
-        if (has_owner && r < 35)
-            snprintf(out, out_size, "%s, %s?   ", PICK(lex_idle_question), owner);
-        else if (synced && ti.tm_hour >= 6 && ti.tm_hour < 12 && r < 60)
-            snprintf(out, out_size, has_owner ? "Buena manana, %s   " : "Linda manana hoy   ", owner);
-        else if (synced && ti.tm_hour >= 19 && r < 60)
-            snprintf(out, out_size, has_owner ? "Noche tranquila, %s   " : "Noche tranquila   ", owner);
-        else
-            snprintf(out, out_size, "%s   ", PICK(lex_idle_obs));
-        break;
-    }
-
-    case AI_CONTEXT_SLEEPY:
-        snprintf(out, out_size, "%s... Zzz   ", PICK(lex_sleepy_phrases));
-        break;
-
-    case AI_CONTEXT_BAND_MEET:
-        snprintf(out, out_size, "%s   ", PICK(lex_band_phrases));
-        break;
-
-    case AI_CONTEXT_STUDY_START:
-        snprintf(out, out_size, has_owner ? "¡Concentrados, %s!   " : "¡Modo Enfoque activo!   ", owner);
-        break;
-
-    case AI_CONTEXT_STUDY_EYE20:
-        snprintf(out, out_size, has_owner ? "%s, mira lejos 20s   " : "Descansa la vista 20s   ", owner);
-        break;
-
-    case AI_CONTEXT_STUDY_DONE:
-        snprintf(out, out_size, has_owner ? "¡Gran sesion, %s!   " : "¡Bloque completado!   ", owner);
-        break;
-
-    default:
-        snprintf(out, out_size, "%s   ", PICK(lex_idle_obs));
-        break;
-    }
-}
-
 /* ============================================================================
  * API PÚBLICA
  * ============================================================================ */
@@ -295,12 +201,11 @@ void robot_ai_init(void)
     {
         consolidate_daily_routines(ti.tm_yday);
 
-        /* Si lo encienden/reinician en horario nocturno (ej. 2:00 AM), despierta gruñón */
         if (robot_ai_is_night_sleep_hours())
         {
             eyes_ui_set_state(EYES_STATE_ANGRY);
             robot_audio_play_effect(EFFECT_CRY);
-            robot_ai_speak(AI_CONTEXT_ANGRY_NIGHT, 4000);
+            robot_ai_speak(AI_CONTEXT_ANGRY_NIGHT, 3500);
         }
         else if (brain.last_seen_epoch > 1700000000)
         {
@@ -309,14 +214,14 @@ void robot_ai_init(void)
                 ((now - (time_t)brain.last_seen_epoch) / 3600) >= 6)
             {
                 eyes_ui_set_state(EYES_STATE_EXCITED);
-                robot_ai_speak(AI_CONTEXT_GREETING_BACK, 4500);
+                robot_ai_speak(AI_CONTEXT_GREETING_BACK, 4000);
             }
         }
         brain.last_seen_epoch = (uint32_t)time(NULL);
         brain_dirty = true;
     }
 
-    ESP_LOGI(TAG, "Cerebro Generativo Ignacio listo -> Nivel %u (Bond=%u)",
+    ESP_LOGI(TAG, "Cerebro Ignacio listo -> Nivel %u (Bond=%u)",
              robot_ai_get_level(), brain.bond_score);
 }
 
@@ -433,19 +338,96 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms)
 
     char owner[16] = {0};
     web_portal_get_owner_name(owner, sizeof(owner));
+    bool use_owner = (owner[0] != '\0' && lvl >= 3);
 
-    char msg[72] = {0};
-    uint32_t h = 0;
+    char msg[48] = {0};
+    uint8_t *hist = &last_idx_per_ctx[(ctx < 12) ? ctx : 0];
 
-    for (int attempt = 0; attempt < 6; attempt++)
+    switch (ctx)
     {
-        compose_candidate(ctx, lvl, owner, msg, sizeof(msg));
-        h = fnv1a_hash(msg);
-        if (!is_recently_said(h))
-            break;
+    case AI_CONTEXT_GREETING_BACK:
+        if (use_owner)
+            snprintf(msg, sizeof(msg), "Volviste, %s!   ", owner);
+        else
+            snprintf(msg, sizeof(msg), "Hola de nuevo!");
+        break;
+
+    case AI_CONTEXT_CARESS_HAPPY:
+        if (use_owner && (esp_random() % 100) < 55)
+        {
+            uint8_t i = pick_non_repeating(ARR_LEN(phrases_happy_owner), hist);
+            snprintf(msg, sizeof(msg), phrases_happy_owner[i], owner);
+            strcat(msg, "   ");
+        }
+        else
+        {
+            uint8_t i = pick_non_repeating(ARR_LEN(phrases_happy), hist);
+            snprintf(msg, sizeof(msg), "%s", phrases_happy[i]);
+        }
+        break;
+
+    case AI_CONTEXT_CARESS_LOVE:
+        if (use_owner && (esp_random() % 100) < 65)
+        {
+            uint8_t i = pick_non_repeating(ARR_LEN(phrases_love_owner), hist);
+            snprintf(msg, sizeof(msg), phrases_love_owner[i], owner);
+            strcat(msg, "   ");
+        }
+        else
+        {
+            uint8_t i = pick_non_repeating(ARR_LEN(phrases_love), hist);
+            snprintf(msg, sizeof(msg), "%s", phrases_love[i]);
+        }
+        break;
+
+    case AI_CONTEXT_DIZZY_TICKLES:
+    {
+        uint8_t i = pick_non_repeating(ARR_LEN(phrases_dizzy), hist);
+        snprintf(msg, sizeof(msg), "%s", phrases_dizzy[i]);
+        break;
     }
 
-    remember_said(h);
+    case AI_CONTEXT_ANGRY_NIGHT:
+    {
+        uint8_t i = pick_non_repeating(ARR_LEN(phrases_angry), hist);
+        snprintf(msg, sizeof(msg), "%s", phrases_angry[i]);
+        break;
+    }
+
+    case AI_CONTEXT_SLEEPY:
+    {
+        uint8_t i = pick_non_repeating(ARR_LEN(phrases_sleepy), hist);
+        snprintf(msg, sizeof(msg), "%s", phrases_sleepy[i]);
+        break;
+    }
+
+    case AI_CONTEXT_BAND_MEET:
+    {
+        uint8_t i = pick_non_repeating(ARR_LEN(phrases_band), hist);
+        snprintf(msg, sizeof(msg), "%s", phrases_band[i]);
+        break;
+    }
+
+    case AI_CONTEXT_STUDY_START:
+        snprintf(msg, sizeof(msg), use_owner ? "Enfoque, %s!   " : "Modo Enfoque!", owner);
+        break;
+
+    case AI_CONTEXT_STUDY_EYE20:
+        snprintf(msg, sizeof(msg), use_owner ? "%s, mira lejos   " : "Mira lejos 20s", owner);
+        break;
+
+    case AI_CONTEXT_STUDY_DONE:
+        snprintf(msg, sizeof(msg), use_owner ? "Bien hecho, %s!   " : "Tiempo listo!", owner);
+        break;
+
+    default:
+    {
+        uint8_t i = pick_non_repeating(ARR_LEN(phrases_idle), hist);
+        snprintf(msg, sizeof(msg), "%s", phrases_idle[i]);
+        break;
+    }
+    }
+
     eyes_ui_say(msg, duration_ms);
 
     if (ctx == AI_CONTEXT_IDLE_EXPLORE || ctx == AI_CONTEXT_GREETING_BACK)

@@ -51,6 +51,7 @@ static lv_obj_t *radar_arc2 = NULL;         /**< Segunda onda concéntrica exter
 static lv_timer_t *radar_badge_timer = NULL; /**< Temporizador LVGL de animación de escaneo (450 ms) */
 static lv_obj_t *lbl_speech   = NULL; /**< Globo de texto de Ignacio en la franja amarilla */
 static lv_timer_t *speech_timer = NULL; /**< Temporizador de auto-ocultado del diálogo */
+static lv_obj_t *bot_icon     = NULL; /**< Mini ícono de robot (11x11 px) que marca el inicio del diálogo */
 
 static uint8_t radar_anim_step = 0;         /**< Paso actual de expansión de ondas (0..2) */
 
@@ -149,6 +150,8 @@ static void speech_timeout_cb(lv_timer_t *t)
     (void)t;
     if (lbl_speech)
         lv_obj_set_hidden(lbl_speech, true);
+    if (bot_icon)
+        lv_obj_set_hidden(bot_icon, true);
     if (speech_timer)
         lv_timer_pause(speech_timer);
 }
@@ -305,23 +308,87 @@ void eyes_ui_create(void)
     radar_badge = eyes_create_radar_badge(scr_eyes, &radar_arc1, &radar_arc2);
     radar_badge_timer = lv_timer_create(radar_badge_timer_cb, 450, NULL);
 
-    /* Globo de diálogo / pensamiento de Ignacio en la franja amarilla (x = 2..106) */
-    lbl_speech = lv_label_create(scr_eyes);
-    lv_obj_set_width(lbl_speech, 104);
+        /* ========================================================================
+     * MINI ÍCONO DE ROBOT NÍTIDO (11x11 px) + CONTENEDOR DE SCROLL HORIZONTAL
+     * ======================================================================== */
+    bot_icon = lv_obj_create(scr_eyes);
+    lv_obj_set_size(bot_icon, 11, 11);
+    lv_obj_set_pos(bot_icon, 1, 2);
+    lv_obj_set_style_bg_opa(bot_icon, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(bot_icon, 0, 0);
+    lv_obj_set_style_pad_all(bot_icon, 0, 0);
+    lv_obj_set_scrollable(bot_icon, false);
+    lv_obj_set_hidden(bot_icon, true);
+
+    /* Antena central fina (1x2 px) */
+    lv_obj_t *ant = lv_obj_create(bot_icon);
+    lv_obj_set_size(ant, 1, 2);
+    lv_obj_set_pos(ant, 5, 0);
+    lv_obj_set_style_bg_color(ant, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(ant, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(ant, 0, 0);
+    lv_obj_set_style_pad_all(ant, 0, 0);
+
+    /* Cabeza / visor rectangular (11x8 px, sin padding interno) */
+    lv_obj_t *head = lv_obj_create(bot_icon);
+    lv_obj_set_size(head, 11, 8);
+    lv_obj_set_pos(head, 0, 3);
+    lv_obj_set_style_radius(head, 2, 0);
+    lv_obj_set_style_bg_color(head, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(head, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(head, 0, 0);
+    lv_obj_set_style_pad_all(head, 0, 0);
+    lv_obj_set_scrollable(head, false);
+
+    /* Ojo izquierdo negro (2x3 px) */
+    lv_obj_t *b_el = lv_obj_create(head);
+    lv_obj_set_size(b_el, 2, 3);
+    lv_obj_set_pos(b_el, 2, 2);
+    lv_obj_set_style_radius(b_el, 0, 0);
+    lv_obj_set_style_bg_color(b_el, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(b_el, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(b_el, 0, 0);
+    lv_obj_set_style_pad_all(b_el, 0, 0);
+
+    /* Ojo derecho negro (2x3 px) */
+    lv_obj_t *b_er = lv_obj_create(head);
+    lv_obj_set_size(b_er, 2, 3);
+    lv_obj_set_pos(b_er, 7, 2);
+    lv_obj_set_style_radius(b_er, 0, 0);
+    lv_obj_set_style_bg_color(b_er, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(b_er, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(b_er, 0, 0);
+    lv_obj_set_style_pad_all(b_er, 0, 0);
+
+    /* Ventana de recorte estricta en la franja amarilla (x=15..106, y=0..15) */
+    lv_obj_t *speech_box = lv_obj_create(scr_eyes);
+    lv_obj_set_size(speech_box, 91, 15);
+    lv_obj_set_pos(speech_box, 15, 0);
+    lv_obj_set_style_bg_opa(speech_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(speech_box, 0, 0);
+    lv_obj_set_style_pad_all(speech_box, 0, 0);
+    lv_obj_set_scrollable(speech_box, false);
+    lv_obj_set_overflow_visible(speech_box, false);
+    lv_obj_set_style_clip_corner(speech_box, true, 0);
+
+    /* Etiqueta con altura libre (LV_SIZE_CONTENT) para forzar scroll HORIZONTAL puro */
+    lbl_speech = lv_label_create(speech_box);
+    lv_obj_set_width(lbl_speech, 91);
+    lv_obj_set_pos(lbl_speech, 0, 1);
     lv_label_set_long_mode(lbl_speech, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_font(lbl_speech, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(lbl_speech, lv_color_white(), 0);
-    lv_obj_set_style_anim_duration(lbl_speech, 4000, 0);
-    lv_obj_set_pos(lbl_speech, 2, 1);
+    lv_obj_set_style_anim_duration(lbl_speech, 3200, 0);
     lv_obj_set_hidden(lbl_speech, true);
 
     speech_timer = lv_timer_create(speech_timeout_cb, 3000, NULL);
     lv_timer_pause(speech_timer);
 
-
     start_state_anims(current_state);
     display_unlock();
     ESP_LOGI(TAG, "Pantalla de ojos creada");
 }
+
 
 void eyes_ui_show(void)
 {
@@ -359,6 +426,8 @@ void eyes_ui_say(const char *text, uint32_t duration_ms)
 
     lv_label_set_text(lbl_speech, text);
     lv_obj_set_hidden(lbl_speech, false);
+    if (bot_icon)
+        lv_obj_set_hidden(bot_icon, false);
 
     if (speech_timer)
     {
@@ -385,11 +454,14 @@ void eyes_ui_clear_speech(void)
         return;
 
     lv_obj_set_hidden(lbl_speech, true);
+    if (bot_icon)
+        lv_obj_set_hidden(bot_icon, true);
     if (speech_timer)
         lv_timer_pause(speech_timer);
 
     display_unlock();
 }
+
 static bool is_drowsy_mode = false;
 static lv_timer_t *drowsy_enforce_timer = NULL;
 
