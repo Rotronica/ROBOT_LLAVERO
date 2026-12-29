@@ -96,6 +96,7 @@ static bool study_active = false;
 static bool study_in_break = false;
 static uint32_t study_remaining_s = 0;
 static uint32_t study_elapsed_focus_s = 0;
+static bool study_work_mode = false;
 
 /* Temporizadores FreeRTOS */
 static TimerHandle_t ai_heartbeat_timer = NULL;
@@ -110,6 +111,12 @@ static void enter_sleep_sequence(void);
 extern void main_set_waking_up(bool waking_up);
 extern void robot_network_set_music_start_cb(void (*cb)(uint8_t song_index, uint8_t assigned_role));
 extern void robot_network_set_music_stop_cb(void (*cb)(void));
+
+/** @brief Selecciona la frase de despertar usando el reloj local configurado en BOT4. */
+static void speak_wakeup_context(void)
+{
+    robot_ai_speak(robot_ai_is_night_sleep_hours() ? AI_CONTEXT_WAKEUP_NIGHT : AI_CONTEXT_WAKEUP_DAY, 4000);
+}
 
 /* ============================================================================
  * RITMO CIRCADIANO NOCTURNO Y CABECEO NATURAL
@@ -209,6 +216,7 @@ static void sync_study_mode_with_setting(void)
 
         study_active = true;
         study_in_break = false;
+        study_work_mode = cfg.work_mode;
         study_remaining_s = (uint32_t)cfg.focus_min * 60U;
         study_elapsed_focus_s = 0;
 
@@ -261,7 +269,7 @@ static void study_sec_timer_cb(TimerHandle_t xTimer)
             uint32_t mm = study_remaining_s / 60U;
             uint32_t ss = study_remaining_s % 60U;
             snprintf(hud, sizeof(hud), "%s %02lu:%02lu",
-                     study_in_break ? "Descanso" : "Enfoque",
+                     study_in_break ? "Descanso" : (study_work_mode ? "Trabajo" : "Estudio"),
                      (unsigned long)mm, (unsigned long)ss);
             eyes_ui_say(hud, 4500);
         }
@@ -273,6 +281,7 @@ static void study_sec_timer_cb(TimerHandle_t xTimer)
         study_in_break = true;
         study_remaining_s = (uint32_t)cfg.break_min * 60U;
         robot_ai_record_interaction(15, false);
+        robot_ai_record_study_session();
         eyes_ui_set_state(EYES_STATE_HAPPY);
         /* `robot_ai_speak` dispara la fanfarria `EFFECT_STUDY_ALARM` */
         robot_ai_speak(AI_CONTEXT_STUDY_DONE, 5000);
@@ -527,6 +536,7 @@ static void on_proximity_change(proximity_phase_t phase)
         is_radar_standby = false;
         energy = (energy < 50) ? 60 : energy;
         display_wake();
+        speak_wakeup_context();
         robot_audio_play_effect(EFFECT_WAKEUP);
     }
 
@@ -552,6 +562,7 @@ static void on_proximity_change(proximity_phase_t phase)
         in_encounter_range = true;
         if (caress_timer)
             xTimerStop(caress_timer, 0);
+        robot_ai_speak(AI_CONTEXT_ENCOUNTER_DETECTED, 3200);
     }
 
     static TickType_t last_beep_tick = 0;
@@ -654,9 +665,6 @@ static void enter_sleep_sequence(void)
     rapid_tap_streak = 0;
     ignore_input = false;
 
-    /* Siempre emitir sonido de despertar al salir de Light Sleep */
-    robot_audio_play_effect(EFFECT_WAKEUP);
-
     if (robot_ai_is_night_sleep_hours())
     {
         night_wake_attempts = 1;
@@ -669,6 +677,9 @@ static void enter_sleep_sequence(void)
         eyes_ui_set_drowsy(false);
         eyes_ui_set_state(EYES_STATE_NEUTRAL);
     }
+    speak_wakeup_context();
+    /* El efecto dedicado queda al final y no es reemplazado por la voz. */
+    robot_audio_play_effect(EFFECT_WAKEUP);
 
     if (ai_heartbeat_timer)
         xTimerStart(ai_heartbeat_timer, 0);
@@ -748,6 +759,8 @@ bool robot_life_process_caress(void)
         if (was_standby)
             display_wake();
 
+        if (was_standby)
+            speak_wakeup_context();
         robot_audio_play_effect(EFFECT_WAKEUP);
 
         if (robot_ai_is_night_sleep_hours() && !study_active)
@@ -834,7 +847,10 @@ bool robot_life_process_caress(void)
 
     /* Reacción afectiva probabilística según Afecto + Nivel de Vínculo */
     uint8_t lvl = robot_ai_get_level();
-    uint8_t love_chance = (uint8_t)(affection / 2 + lvl * 8);
+    uint8_t love_chance = (uint8_t)(affection / 2 + lvl * 8 +
+                                    (robot_ai_is_tender_personality() ? 15 : 0));
+    if (love_chance > 95)
+        love_chance = 95;
 
     if (affection >= 65 && (esp_random() % 100) < love_chance)
     {

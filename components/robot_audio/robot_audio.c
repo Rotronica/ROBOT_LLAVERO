@@ -11,6 +11,7 @@
 #include "melody_diablada.h"
 #include "banda_carnaval.h"
 #include "robot_settings_nvs.h"
+#include "sound_engine.h"
 
 #include "esp_log.h"
 #include "esp_random.h"
@@ -34,7 +35,6 @@ static uint8_t last_variant_per_effect[AUDIO_EFFECT_COUNT] = {
  *        acompañando el tiempo de lectura del texto en la franja amarilla.
  */
 #define VOICE_BUF_MAX_NOTES 56
-static sound_note_t dynamic_voice_buf[VOICE_BUF_MAX_NOTES];
 
 /* ============================================================================
  * SELECTOR ALEATORIO ANTI-REPETICIÓN DE VARIANTES
@@ -178,9 +178,21 @@ void robot_audio_speak_r2d2(const char *text, uint8_t level)
     if (!audio_enabled)
         return;
 
-    uint8_t syllables = 7;
+    /* No reemplazar partituras dedicadas, alarma, campanilla ni música de banda. */
+    if (sound_engine_is_playing())
+        return;
+
+    sound_note_t voice_buf[VOICE_BUF_MAX_NOTES];
+
+    uint8_t syllables = 0;
     bool is_question = false;
     bool is_exclaim = false;
+    uint32_t word_hashes[VOICE_BUF_MAX_NOTES / 4] = {0};
+    uint8_t word_lengths[VOICE_BUF_MAX_NOTES / 4] = {0};
+    uint8_t syllable_word[VOICE_BUF_MAX_NOTES / 4] = {0};
+    uint8_t syllable_count = 0;
+    uint8_t word_count = 0;
+    uint32_t seed = 2166136261UL;
 
     if (text && text[0] != '\0')
     {
@@ -189,18 +201,41 @@ void robot_audio_speak_r2d2(const char *text, uint8_t level)
         while (len > 0 && text[len - 1] == ' ')
             len--;
 
-        /* Escala entre 7 y 12 sílabas (~1.8 s a 2.7 s) para acompañar el texto en pantalla */
-        syllables = (uint8_t)((len * 2U) / 3U);
-        if (syllables < 7)  syllables = 7;
-        if (syllables > 12) syllables = 12;
-
         is_question = (strchr(text, '?') != NULL);
         is_exclaim  = (strchr(text, '!') != NULL);
+
+        for (size_t i = 0; i < len && word_count < VOICE_BUF_MAX_NOTES / 4;)
+        {
+            while (i < len && (text[i] == ' ' || text[i] == '\t')) i++;
+            if (i >= len) break;
+            uint32_t hash = 2166136261UL;
+            uint8_t vowels = 0;
+            uint8_t word_len = 0;
+            while (i < len && text[i] != ' ' && text[i] != '\t')
+            {
+                unsigned char ch = (unsigned char)text[i++];
+                if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch + ('a' - 'A'));
+                hash = (hash ^ ch) * 16777619UL;
+                if (ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'y')
+                    vowels++;
+                word_len++;
+            }
+            if (vowels == 0) vowels = 1;
+            word_hashes[word_count] = hash;
+            word_lengths[word_count] = word_len;
+            seed = (seed ^ hash) * 16777619UL;
+            for (uint8_t v = 0; v < vowels && syllable_count < VOICE_BUF_MAX_NOTES / 4; v++)
+                syllable_word[syllable_count++] = word_count;
+            word_count++;
+        }
+        syllables = syllable_count;
+        if (syllables == 0) syllables = 1;
     }
     else
     {
-        /* Nivel 1 (sin texto): parloteo expresivo de 5 a 8 sílabas (~1.3 s a 1.9 s) */
+        /* Balbuceo sin texto: se permite semilla aleatoria; las palabras sí son deterministas. */
         syllables = (uint8_t)(5 + (esp_random() % 4));
+        seed = esp_random();
         is_question = ((esp_random() % 100) < 45);
     }
 
@@ -212,10 +247,17 @@ void robot_audio_speak_r2d2(const char *text, uint8_t level)
     /* Nivel 1 suena más agudo/cachorro; Niveles 3-4 usan registro más cálido */
     uint16_t base_shift = (level <= 1) ? 140 : ((level == 2) ? 60 : 0);
 
-    for (uint8_t s = 0; s < syllables && (idx + 4) < VOICE_BUF_MAX_NOTES; s++)
+    for (uint8_t s = 0; s < syllables && (idx + 4) <= VOICE_BUF_MAX_NOTES; s++)
     {
-        uint8_t p_idx = (uint8_t)(esp_random() % scale_len);
-        uint32_t contour = esp_random() % 3; /* 0=glissando sube, 1=glissando baja, 2=trino M-O */
+        uint32_t syllable_hash = seed ^ ((uint32_t)s * 0x9E3779B9UL);
+        uint8_t w = (text && word_count) ? syllable_word[s] : 0;
+        if (text && word_count)
+            syllable_hash ^= word_hashes[w] ^ ((uint32_t)word_lengths[w] << 16);
+        syllable_hash ^= syllable_hash >> 16;
+        syllable_hash *= 0x7FEB352DUL;
+        syllable_hash ^= syllable_hash >> 15;
+        uint8_t p_idx = (uint8_t)(syllable_hash % scale_len);
+        uint32_t contour = (syllable_hash >> 8) % 3; /* Curva reproducible por sílaba */
 
         uint16_t f1, f2, f3;
         if (contour == 0)
@@ -256,21 +298,21 @@ void robot_audio_speak_r2d2(const char *text, uint8_t level)
             }
         }
 
-        uint16_t dur1 = (uint16_t)(50 + (esp_random() % 20));
-        uint16_t dur2 = (uint16_t)(55 + (esp_random() % 20));
-        uint16_t dur3 = (uint16_t)(65 + (esp_random() % 25));
+        uint16_t dur1 = (uint16_t)(48 + ((syllable_hash >> 3) % 18));
+        uint16_t dur2 = (uint16_t)(52 + ((syllable_hash >> 11) % 18));
+        uint16_t dur3 = (uint16_t)(60 + ((syllable_hash >> 19) % 24));
 
-        dynamic_voice_buf[idx++] = (sound_note_t){f1, dur1};
-        dynamic_voice_buf[idx++] = (sound_note_t){f2, dur2};
-        dynamic_voice_buf[idx++] = (sound_note_t){f3, dur3};
+        voice_buf[idx++] = (sound_note_t){f1, dur1};
+        voice_buf[idx++] = (sound_note_t){f2, dur2};
+        voice_buf[idx++] = (sound_note_t){f3, dur3};
 
         uint16_t gap = (s == syllables - 1)
                            ? 180
-                           : (uint16_t)(55 + (esp_random() % 45));
-        dynamic_voice_buf[idx++] = (sound_note_t){0, gap};
+                           : (uint16_t)(45 + ((syllable_hash >> 5) % 36));
+        voice_buf[idx++] = (sound_note_t){0, gap};
     }
 
-    sound_engine_play(dynamic_voice_buf, idx);
+    sound_engine_play(voice_buf, idx);
 }
 
 /* ============================================================================
@@ -307,16 +349,16 @@ void robot_audio_play_band(int song_index, uint8_t role)
     switch (effective_role)
     {
     case 0:
-        sound_engine_play(banda_trompeta1, sizeof(banda_trompeta1) / sizeof(sound_note_t));
+        sound_engine_play_managed(banda_trompeta1, sizeof(banda_trompeta1) / sizeof(sound_note_t), true);
         break;
     case 1:
-        sound_engine_play(banda_baritono, sizeof(banda_baritono) / sizeof(sound_note_t));
+        sound_engine_play_managed(banda_baritono, sizeof(banda_baritono) / sizeof(sound_note_t), true);
         break;
     case 2:
-        sound_engine_play(banda_bombardino, sizeof(banda_bombardino) / sizeof(sound_note_t));
+        sound_engine_play_managed(banda_bombardino, sizeof(banda_bombardino) / sizeof(sound_note_t), true);
         break;
     case 3:
-        sound_engine_play(banda_percusion, sizeof(banda_percusion) / sizeof(sound_note_t));
+        sound_engine_play_managed(banda_percusion, sizeof(banda_percusion) / sizeof(sound_note_t), true);
         break;
     }
 }

@@ -50,12 +50,12 @@ static const char *TAG = "WEB_PORTAL";
 #define NVS_KEY_FOCUS_MIN  "focus_min"  /**< Minutos de concentración Pomodoro (u16) */
 #define NVS_KEY_BREAK_MIN  "break_min"  /**< Minutos de descanso Pomodoro (u16) */
 #define NVS_KEY_EYE_BREAK  "eye_brk20"  /**< Recordatorio visual/postural cada 20 min (u16: 0/1) */
+#define NVS_KEY_FOCUS_MODE "focus_mode" /**< Perfil de enfoque: 0=estudio, 1=trabajo */
 #define NVS_KEY_SLEEP_MIN  "sleep_min"  /**< Hora de dormir en minutos desde 00:00 (u16) */
 #define NVS_KEY_WAKE_MIN   "wake_min"   /**< Hora de despertar en minutos desde 00:00 (u16) */
 #define NVS_KEY_BAND_RSSI  "band_rssi"  /**< Umbral RSSI de entrada a banda en dBm (i8) */
 #define NVS_KEY_BRIGHT     "oled_bri"   /**< Porcentaje de brillo/contraste OLED 10..100 (u16) */
 
-#define NVS_KEY_NICK       "nickname"   /**< Segundo nombre / apodo opcional (string) */
 #define NVS_KEY_OWNER      "owner_name" /**< Nombre del dueño para diálogos en Nivel 3-4 (string) */
 
 
@@ -66,7 +66,7 @@ extern const uint8_t index_html_end[]   asm("_binary_index_html_end");
 /* Estado interno del servidor y tareas de red */
 static httpd_handle_t http_server = NULL;
 static TaskHandle_t dns_task_handle = NULL;
-static int dns_sock = -1;
+static volatile int dns_sock = -1;
 static volatile bool portal_running = false;
 static bool encounter_was_enabled = false;
 
@@ -126,6 +126,26 @@ static uint16_t load_u16_nvs(const char *key, uint16_t def_val)
         nvs_close(h);
     }
     return val;
+}
+
+/** @brief Recibe todo el cuerpo HTTP con validación de tamaño y terminación nula. */
+static esp_err_t receive_request_body(httpd_req_t *req, char *body, size_t capacity)
+{
+    if (!req || !body || capacity == 0 || req->content_len == 0 ||
+        (size_t)req->content_len >= capacity)
+        return ESP_ERR_INVALID_SIZE;
+
+    size_t received = 0;
+    size_t expected = (size_t)req->content_len;
+    while (received < expected)
+    {
+        int chunk = httpd_req_recv(req, body + received, expected - received);
+        if (chunk <= 0)
+            return ESP_FAIL;
+        received += (size_t)chunk;
+    }
+    body[received] = '\0';
+    return ESP_OK;
 }
 
 
@@ -241,8 +261,9 @@ static void captive_dns_task(void *arg)
         .sin_port = htons(53)
     };
 
-    dns_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (dns_sock < 0)
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    dns_sock = sock;
+    if (sock < 0)
     {
         vTaskDelete(NULL);
         return;
@@ -250,10 +271,11 @@ static void captive_dns_task(void *arg)
 
     int opt = 1;
     setsockopt(dns_sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-    if (bind(dns_sock, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0)
+    if (bind(sock, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0)
     {
-        close(dns_sock);
-        dns_sock = -1;
+        if (dns_sock == sock)
+            dns_sock = -1;
+        close(sock);
         vTaskDelete(NULL);
         return;
     }
@@ -262,7 +284,7 @@ static void captive_dns_task(void *arg)
     {
         struct sockaddr_in client_addr;
         socklen_t socklen = sizeof(client_addr);
-        int len = recvfrom(dns_sock, rx_buf, sizeof(rx_buf) - 16, 0,
+        int len = recvfrom(sock, rx_buf, sizeof(rx_buf) - 16, 0,
                            (struct sockaddr *)&client_addr, &socklen);
         if (len < 12)
             continue;
@@ -281,14 +303,14 @@ static void captive_dns_task(void *arg)
             192, 168, 4, 1
         };
         memcpy(&rx_buf[len], answer, sizeof(answer));
-        sendto(dns_sock, rx_buf, len + sizeof(answer), 0,
+        sendto(sock, rx_buf, len + sizeof(answer), 0,
                (struct sockaddr *)&client_addr, socklen);
     }
 
-    if (dns_sock >= 0)
+    if (dns_sock == sock)
     {
-        close(dns_sock);
         dns_sock = -1;
+        close(sock);
     }
     dns_task_handle = NULL;
     vTaskDelete(NULL);
@@ -313,12 +335,15 @@ static esp_err_t handle_root_get(httpd_req_t *req)
 /** @brief Devuelve un objeto JSON con la configuración almacenada actualmente en NVS. */
 static esp_err_t handle_config_get(httpd_req_t *req)
 {
-    char nick[13] = "";
-    char owner[15] = "";
+    char nick[49] = "";
+    char owner[57] = "";
     char ssid[33] = "";
-    char esc_nick[28] = "";
-    char esc_owner[32] = "";
+    char esc_nick[100] = "";
+    char esc_owner[120] = "";
     char esc_ssid[70] = "";
+    char robot_name[64] = "";
+    char esc_robot_name[128] = "";
+    char esc_company[48] = "";
 
     load_str_nvs(NVS_KEY_NICK, nick, sizeof(nick));
     load_str_nvs(NVS_KEY_OWNER, owner, sizeof(owner));
@@ -326,6 +351,9 @@ static esp_err_t handle_config_get(httpd_req_t *req)
     json_escape(esc_nick, nick, sizeof(esc_nick));
     json_escape(esc_owner, owner, sizeof(esc_owner));
     json_escape(esc_ssid, ssid, sizeof(esc_ssid));
+    web_portal_get_robot_name(robot_name, sizeof(robot_name));
+    json_escape(esc_robot_name, robot_name, sizeof(esc_robot_name));
+    json_escape(esc_company, DEVELOPER_COMPANY_NAME, sizeof(esc_company));
 
     uint16_t focus_min = load_u16_nvs(NVS_KEY_FOCUS_MIN, 25);
     uint16_t break_min = load_u16_nvs(NVS_KEY_BREAK_MIN, 5);
@@ -338,12 +366,13 @@ static esp_err_t handle_config_get(httpd_req_t *req)
     uint8_t level = 1;
     robot_ai_get_stats(&bond, &awake_mins, &level);
 
-    char json[400];
+    char json[640];
     snprintf(json, sizeof(json),
-             "{\"nick\":\"%s\",\"owner\":\"%s\",\"ssid\":\"%s\",\"focus\":%u,\"brk\":%u,\"eye20\":%u,"
+             "{\"nick\":\"%s\",\"robot\":\"%s\",\"company\":\"%s\",\"work\":%u,\"owner\":\"%s\",\"ssid\":\"%s\",\"focus\":%u,\"brk\":%u,\"eye20\":%u,"
              "\"sleep\":\"%02u:%02u\",\"wake\":\"%02u:%02u\","
              "\"level\":%u,\"bond\":%u,\"age\":%lu}",
-             esc_nick, esc_owner, esc_ssid,
+             esc_nick, esc_robot_name, esc_company,
+             (unsigned)load_u16_nvs(NVS_KEY_FOCUS_MODE, 0), esc_owner, esc_ssid,
              (unsigned)focus_min, (unsigned)break_min, (unsigned)eye_brk,
              (unsigned)(sleep_min / 60), (unsigned)(sleep_min % 60),
              (unsigned)(wake_min / 60), (unsigned)(wake_min % 60),
@@ -358,19 +387,18 @@ static esp_err_t handle_config_get(httpd_req_t *req)
 /** @brief Guarda los parámetros enviados desde el formulario web y sincroniza el reloj (`BOT4`). */
 static esp_err_t handle_save_post(httpd_req_t *req)
 {
-    char body[360] = {0};
-    int len = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (len <= 0)
+    char body[640] = {0};
+    if (receive_request_body(req, body, sizeof(body)) != ESP_OK)
         return ESP_FAIL;
-    body[len] = '\0';
 
-    char nick[13] = {0};
-    char owner[15] = {0};
+    char nick[49] = {0};
+    char owner[57] = {0};
     char ssid[33] = {0};
     char pass[65] = {0};
     char focus_str[8] = {0};
     char brk_str[8] = {0};
     char eye20_str[8] = {0};
+    char mode_str[8] = {0};
     char sleep_str[8] = {0};
     char wake_str[8] = {0};
     char epoch_str[20] = {0};
@@ -382,6 +410,7 @@ static esp_err_t handle_save_post(httpd_req_t *req)
     extract_form_field(body, "focus", focus_str, sizeof(focus_str));
     extract_form_field(body, "brk", brk_str, sizeof(brk_str));
     extract_form_field(body, "eye20", eye20_str, sizeof(eye20_str));
+    extract_form_field(body, "mode", mode_str, sizeof(mode_str));
     extract_form_field(body, "sleep", sleep_str, sizeof(sleep_str));
     extract_form_field(body, "wake", wake_str, sizeof(wake_str));
     extract_form_field(body, "epoch", epoch_str, sizeof(epoch_str));
@@ -405,6 +434,8 @@ static esp_err_t handle_save_post(httpd_req_t *req)
             save_u16_nvs(NVS_KEY_BREAK_MIN, (uint16_t)b);
     }
     save_u16_nvs(NVS_KEY_EYE_BREAK, (strcmp(eye20_str, "1") == 0) ? 1 : 0);
+    if (mode_str[0] != '\0')
+        save_u16_nvs(NVS_KEY_FOCUS_MODE, (strcmp(mode_str, "1") == 0) ? 1 : 0);
 
     if (sleep_str[0] != '\0')
         save_u16_nvs(NVS_KEY_SLEEP_MIN, parse_hhmm_to_minutes(sleep_str, 22 * 60 + 30));
@@ -440,10 +471,8 @@ static esp_err_t handle_save_post(httpd_req_t *req)
 static esp_err_t handle_cmd_post(httpd_req_t *req)
 {
     char body[160] = {0};
-    int len = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (len <= 0)
+    if (receive_request_body(req, body, sizeof(body)) != ESP_OK)
         return ESP_FAIL;
-    body[len] = '\0';
 
     char raw_cmd[96] = {0};
     extract_form_field(body, "cmd", raw_cmd, sizeof(raw_cmd));
@@ -463,14 +492,7 @@ static esp_err_t handle_cmd_post(httpd_req_t *req)
 /** @brief Borra el historial emocional de Ignacio (`ignacio_ai`) sin afectar los ajustes Wi-Fi. */
 static esp_err_t handle_reset_bond_post(httpd_req_t *req)
 {
-    nvs_handle_t h;
-    if (nvs_open("ignacio_ai", NVS_READWRITE, &h) == ESP_OK)
-    {
-        nvs_erase_all(h);
-        nvs_commit(h);
-        nvs_close(h);
-    }
-    robot_ai_set_bond_for_test(40);
+    robot_ai_reset_memory();
     option_portal_ui_set_status("Vinculo reiniciado");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
@@ -506,12 +528,24 @@ void web_portal_start(void)
     if (!ap_netif)
         ap_netif = esp_netif_create_default_wifi_ap();
 
-    /* Generar SSID único con los últimos 2 bytes de la MAC (ej. "IGNACIO-A4F2") */
+    /* Generar SSID único con apodo ASCII y los últimos 2 bytes de la MAC. */
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
 
-    char unique_ssid[24];
-    snprintf(unique_ssid, sizeof(unique_ssid), "IGNACIO-%02X%02X", mac[4], mac[5]);
+    char robot_name[24] = "Ignacio";
+    char robot_name_ascii[24] = {0};
+    char unique_ssid[33];
+    web_portal_get_robot_name(robot_name, sizeof(robot_name));
+    size_t name_pos = 0;
+    for (size_t i = 0; robot_name[i] != '\0' && name_pos + 1 < sizeof(robot_name_ascii); ++i)
+    {
+        unsigned char ch = (unsigned char)robot_name[i];
+        if (ch >= 0x20 && ch <= 0x7E)
+            robot_name_ascii[name_pos++] = (char)ch;
+    }
+    if (name_pos == 0)
+        snprintf(robot_name_ascii, sizeof(robot_name_ascii), "Ignacio");
+    snprintf(unique_ssid, sizeof(unique_ssid), "%.24s-%02X%02X", robot_name_ascii, mac[4], mac[5]);
 
     wifi_config_t ap_cfg = {
         .ap = {
@@ -529,7 +563,7 @@ void web_portal_start(void)
 
     /* Actualizar el nombre de red único en la pantalla OLED del robot */
     char oled_ssid_line[32];
-    snprintf(oled_ssid_line, sizeof(oled_ssid_line), "Red: %s", unique_ssid);
+    snprintf(oled_ssid_line, sizeof(oled_ssid_line), "Red: %.26s", unique_ssid);
     option_portal_ui_set_ssid(oled_ssid_line);
 
     xTaskCreate(captive_dns_task, "captive_dns", 3072, NULL, 4, &dns_task_handle);
@@ -569,11 +603,16 @@ void web_portal_stop(void)
         http_server = NULL;
     }
 
-    if (dns_sock >= 0)
+    int sock = dns_sock;
+    dns_sock = -1;
+    if (sock >= 0)
     {
-        close(dns_sock);
-        dns_sock = -1;
+        shutdown(sock, SHUT_RDWR);
+        close(sock);
     }
+
+    for (unsigned attempt = 0; dns_task_handle && attempt < 10; ++attempt)
+        vTaskDelay(pdMS_TO_TICKS(10));
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
@@ -598,6 +637,15 @@ void web_portal_get_nickname(char *out_nick, size_t nick_len)
     load_str_nvs(NVS_KEY_NICK, out_nick, nick_len);
 }
 
+/** @brief Obtiene el apodo activo y elimina bytes no ASCII antes de exponerlo a UI/voz. */
+void web_portal_get_robot_name(char *out_name, size_t name_len)
+{
+    if (!out_name || name_len == 0)
+        return;
+    if (!load_str_nvs(NVS_KEY_NICK, out_name, name_len))
+        snprintf(out_name, name_len, "Ignacio");
+}
+
 void web_portal_get_focus_config(focus_config_t *out_cfg)
 {
     if (!out_cfg)
@@ -605,6 +653,7 @@ void web_portal_get_focus_config(focus_config_t *out_cfg)
     out_cfg->focus_min = (uint8_t)load_u16_nvs(NVS_KEY_FOCUS_MIN, 25);
     out_cfg->break_min = (uint8_t)load_u16_nvs(NVS_KEY_BREAK_MIN, 5);
     out_cfg->eye_break_20min = (load_u16_nvs(NVS_KEY_EYE_BREAK, 1) != 0);
+    out_cfg->work_mode = (load_u16_nvs(NVS_KEY_FOCUS_MODE, 0) != 0);
 }
 
 void web_portal_get_sleep_schedule(uint16_t *out_sleep_min, uint16_t *out_wake_min)
@@ -631,5 +680,16 @@ uint8_t web_portal_get_oled_brightness(void)
  */
 void web_portal_get_owner_name(char *out_owner, size_t owner_len)
 {
-    load_str_nvs(NVS_KEY_OWNER, out_owner, owner_len);
+    if (!out_owner || owner_len == 0)
+        return;
+    char owner[64] = {0};
+    load_str_nvs(NVS_KEY_OWNER, owner, sizeof(owner));
+    size_t dst = 0;
+    for (size_t src = 0; owner[src] != '\0' && dst + 1 < owner_len; ++src)
+    {
+        unsigned char ch = (unsigned char)owner[src];
+        if (ch >= 0x20 && ch <= 0x7E)
+            out_owner[dst++] = (char)ch;
+    }
+    out_owner[dst] = '\0';
 }

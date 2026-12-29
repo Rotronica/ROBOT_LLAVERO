@@ -152,19 +152,30 @@ static void dev_read_portal_nvs(char *nick, size_t nick_len, char *ssid, size_t 
 static void cmd_help(const char *arg, char *out, size_t out_size)
 {
     (void)arg;
-    size_t pos = (size_t)snprintf(out, out_size, "Comandos basicos:\n");
+    if (!out || out_size == 0)
+        return;
+    char nick[13] = {0};
+    dev_read_portal_nvs(nick, sizeof(nick), NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    size_t pos = (size_t)snprintf(out, out_size, "Comandos de %s:\n", nick[0] ? nick : "Ignacio");
 
     for (size_t i = 0; i < dev_commands_count && pos + 1 < out_size; i++)
     {
         if (!dev_commands[i].show_in_help)
             continue;
-        pos += (size_t)snprintf(out + pos, out_size - pos, "  %-11s -> %s\n",
-                                dev_commands[i].name, dev_commands[i].help_txt);
+        int wrote = snprintf(out + pos, out_size - pos, "  %-11s -> %s\n",
+                             dev_commands[i].name, dev_commands[i].help_txt);
+        if (wrote < 0 || (size_t)wrote >= out_size - pos)
+        {
+            pos = out_size - 1;
+            break;
+        }
+        pos += (size_t)wrote;
     }
 
-    snprintf(out + pos, out_size - pos,
-             "Comandos avanzados (sfx, band_rssi, oled_bright, nvs_dump, sys_reboot)\n"
-             "disponibles en el GitHub oficial del proyecto Ignacio.");
+    if (pos < out_size)
+        snprintf(out + pos, out_size - pos,
+                 "Comandos avanzados (sfx, band_rssi, oled_bright, nvs_dump, sys_reboot)\n"
+                 "disponibles en el portal de desarrollador.");
 }
 
 /** @brief Comando `status`: muestra RAM libre, hora del sistema, umbral RSSI y brillo OLED. */
@@ -231,14 +242,14 @@ static void cmd_portal_ui(const char *arg, char *out, size_t out_size)
 static void cmd_sfx(const char *arg, char *out, size_t out_size)
 {
     int id = atoi(arg);
-    if (id >= 0 && id < 10)
+    if (id >= EFFECT_STARTUP && id <= EFFECT_EYE20_CHIME)
     {
         robot_audio_play_effect((audio_effect_t)id);
         snprintf(out, out_size, "Buzzer -> Efecto %d reproducido.", id);
     }
     else
     {
-        snprintf(out, out_size, "Rango permitido: sfx 0 .. sfx 9.");
+        snprintf(out, out_size, "Rango permitido: sfx 0 .. sfx %d.", EFFECT_EYE20_CHIME);
     }
 }
 
@@ -325,6 +336,26 @@ static void cmd_ai_bond(const char *arg, char *out, size_t out_size)
     }
 }
 
+/** @brief Comando `ai_stats`: muestra progreso evolutivo con identidad activa. */
+static void cmd_ai_stats(const char *arg, char *out, size_t out_size)
+{
+    (void)arg;
+    uint16_t bond = 0;
+    uint32_t awake = 0;
+    uint8_t level = 1;
+    char nick[13] = {0};
+    nvs_handle_t h;
+    if (nvs_open(DEV_NVS_PORTAL_NS, NVS_READONLY, &h) == ESP_OK)
+    {
+        size_t len = sizeof(nick);
+        (void)nvs_get_str(h, "nickname", nick, &len);
+        nvs_close(h);
+    }
+    robot_ai_get_stats(&bond, &awake, &level);
+    snprintf(out, out_size, "%s | Nivel %u/4 | Vinculo %u/1000 | Despierto %lu min",
+             nick[0] ? nick : "Ignacio", level, bond, (unsigned long)awake);
+}
+
 
 /* ============================================================================
  * TABLA MAESTRA DE COMANDOS REGISTRADOS
@@ -335,6 +366,7 @@ static const dev_cmd_entry_t dev_commands[] = {
     {"status",      false, false, true,  "Diagnostico de RAM, reloj y ajustes",         cmd_status},
     {"eyes",        true,  true,  true,  "Prueba expresion (ej. eyes \"happy\")",       cmd_eyes},
     {"portal_ui",   false, false, true,  "Vuelve a mostrar la pantalla Portal Web",     cmd_portal_ui},
+    {"ai_stats",    false, false, true,  "Muestra nivel, vinculo y edad evolutiva",     cmd_ai_stats},
 
     /* Comandos avanzados / ocultos (documentados en GitHub) */
     {"sfx",         true,   false,  false,  "Reproduce efecto sonoro (ej. sfx 2)",          cmd_sfx},

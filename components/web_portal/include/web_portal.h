@@ -26,6 +26,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/** @brief Cambia esta constante para personalizar la empresa mostrada en créditos. */
+#define DEVELOPER_COMPANY_NAME "Tu Empresa SRL"
+
 /** @brief Nombre de la red Wi-Fi abierta generada por el robot al entrar al Portal Web. */
 #define PORTAL_AP_SSID "IGNACIO-SETUP"
 
@@ -37,6 +40,7 @@ typedef struct
     uint8_t focus_min;    /**< Duración del bloque de concentración en minutos (`5..120`, def. `25`) */
     uint8_t break_min;    /**< Duración del bloque de descanso en minutos (`1..45`, def. `5`) */
     bool eye_break_20min; /**< `true` si se activa el aviso suave cada 20 min para descansar vista/postura */
+    bool work_mode;       /**< `true` para mostrar Trabajo; `false` para Estudio */
 } focus_config_t;
 
 /**
@@ -74,6 +78,12 @@ bool web_portal_get_saved_wifi(char *out_ssid, size_t ssid_len, char *out_pass, 
  * @param nick_len Tamaño del buffer `out_nick`.
  */
 void web_portal_get_nickname(char *out_nick, size_t nick_len);
+
+/** @brief Devuelve el nombre activo del robot en ASCII: apodo guardado o "Ignacio".
+ *  @param out_name Buffer de salida.
+ *  @param name_len Tamaño del buffer, incluyendo el terminador nulo.
+ */
+void web_portal_get_robot_name(char *out_name, size_t name_len);
 
 /**
  * @brief Obtiene la configuración personalizada de Estudio / Trabajo (Pomodoro y pausa 20 min).

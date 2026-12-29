@@ -36,7 +36,11 @@ typedef enum
     AI_CONTEXT_BAND_MEET,         /**< Encuentro o fiesta con otros robots */
     AI_CONTEXT_STUDY_START,       /**< Inicio de sesión de Estudio / Trabajo en PC */
     AI_CONTEXT_STUDY_EYE20,       /**< Recordatorio visual/postural cada 20 min */
-    AI_CONTEXT_STUDY_DONE         /**< Fin de sesión de enfoque (hora de descansar) */
+    AI_CONTEXT_STUDY_DONE,        /**< Fin de sesión de enfoque (hora de descansar) */
+    AI_CONTEXT_WAKEUP_DAY,        /**< Despertar en horario diurno */
+    AI_CONTEXT_WAKEUP_NIGHT,      /**< Despertar nocturno con hora local */
+    AI_CONTEXT_ENCOUNTER_DETECTED,/**< Primer compañero detectado por ESP-NOW */
+    AI_CONTEXT_ENCOUNTER_HELLO    /**< Saludo directo a otro robot */
 } ai_speech_context_t;
 
 /** @brief Inicializa el cerebro, carga los 48 bytes desde NVS y evalúa si te extrañó. */
@@ -47,6 +51,15 @@ void robot_ai_record_interaction(uint8_t bond_gain, bool fast_tap);
 
 /** @brief Registra un encuentro en banda con otros robots. */
 void robot_ai_record_band_session(void);
+
+/** @brief Registra un bloque de enfoque completado como hito de aprendizaje. */
+void robot_ai_record_study_session(void);
+
+/** @brief Indica si las caricias suaves han moldeado una personalidad más tierna. */
+bool robot_ai_is_tender_personality(void);
+
+/** @brief Indica si las interacciones rápidas han moldeado una personalidad juguetona. */
+bool robot_ai_is_playful_personality(void);
 
 /** @brief Tick periódico (llamar cada ~30 s desde `robot_life`) para reloj biológico y autoguardado. */
 void robot_ai_periodic_tick(void);
@@ -80,3 +93,6 @@ void robot_ai_speak(ai_speech_context_t ctx, uint32_t duration_ms);
  *        (usado por la consola de desarrollador para probar niveles 1 al 4 al instante).
  */
 void robot_ai_set_bond_for_test(uint16_t new_bond);
+
+/** @brief Restablece vínculo, hábitos y hitos a la memoria inicial y lo guarda en NVS. */
+void robot_ai_reset_memory(void);

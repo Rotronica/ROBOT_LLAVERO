@@ -2,9 +2,11 @@
 #include "display.h"
 #include "esp_log.h"
 #include "lvgl.h"
+#include <string.h>
 
 static const char *TAG = "SPLASH_UI";
 static lv_obj_t *scr_splash = NULL;
+static lv_obj_t *robot_name_label = NULL;
 
 #define YELLOW_BAR_H 16
 
@@ -22,6 +24,12 @@ void splash_ui_create(void)
     scr_splash = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_splash, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr_splash, LV_OPA_COVER, 0);
+
+    robot_name_label = lv_label_create(scr_splash);
+    lv_label_set_text(robot_name_label, "Ignacio");
+    lv_obj_set_style_text_color(robot_name_label, lv_color_white(), 0);
+    lv_obj_set_style_text_font(robot_name_label, &lv_font_montserrat_12, 0);
+    lv_obj_align(robot_name_label, LV_ALIGN_TOP_MID, 0, 1);
 
     // --- Contenedor exclusivo para la zona azul ---
     lv_obj_t *container = lv_obj_create(scr_splash);
@@ -80,5 +88,23 @@ void splash_ui_show(void)
         return;
     if (scr_splash)
         lv_screen_load(scr_splash);
+    display_unlock();
+}
+
+/** @brief Cambia el nombre del robot mostrado en la banda del splash. */
+void splash_ui_set_robot_name(const char *name)
+{
+    if (!name || !robot_name_label || !display_lock())
+        return;
+    char ascii_name[32];
+    size_t dst = 0;
+    for (size_t src = 0; name[src] != '\0' && dst + 1 < sizeof(ascii_name); ++src)
+    {
+        unsigned char ch = (unsigned char)name[src];
+        if (ch >= 0x20 && ch <= 0x7E)
+            ascii_name[dst++] = (char)ch;
+    }
+    ascii_name[dst] = '\0';
+    lv_label_set_text(robot_name_label, ascii_name[0] ? ascii_name : "Ignacio");
     display_unlock();
 }

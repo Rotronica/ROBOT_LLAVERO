@@ -99,8 +99,14 @@ static void execute_menu_action(menu_item_t item)
         robot_audio_play_effect(EFFECT_OK);
         break;
 
-    case MENU_ITEM_GAMES:
     case MENU_ITEM_INFO:
+        state = APP_STATE_INFO;
+        menu_ui_show_info();
+        robot_life_pause();
+        robot_audio_play_effect(EFFECT_OK);
+        break;
+
+    case MENU_ITEM_GAMES:
     default:
         robot_audio_play_effect(EFFECT_OK);
         break;
@@ -113,9 +119,13 @@ static void execute_menu_action(menu_item_t item)
 
 void app_fsm_init(void)
 {
+    char robot_name[32] = "Ignacio";
     splash_ui_create();
+    web_portal_get_robot_name(robot_name, sizeof(robot_name));
+    splash_ui_set_robot_name(robot_name);
     eyes_ui_create();
     menu_ui_create();
+    menu_ui_set_robot_name(robot_name);
     option_music_ui_create();
     option_portal_ui_create();
     settings_ui_create();
@@ -164,6 +174,15 @@ void app_fsm_on_short_press(void)
         return;
     }
 
+    if (state == APP_STATE_INFO)
+    {
+        state = APP_STATE_MENU;
+        menu_ui_show();
+        menu_ui_highlight(MENU_ITEM_INFO);
+        robot_audio_play_effect(EFFECT_CLICK);
+        return;
+    }
+
     if (state == APP_STATE_MUSIC)
     {
         current_song = (current_song + 1) % 2;
@@ -187,6 +206,7 @@ void app_fsm_on_short_press(void)
         robot_audio_play_effect(EFFECT_CLICK);
         return;
     }
+
 }
 
 void app_fsm_on_double_press(void)

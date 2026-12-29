@@ -35,6 +35,12 @@ void menu_ui_create(void);
 /** @brief Carga el menú carrusel en la pantalla OLED activa. */
 void menu_ui_show(void);
 
+/** @brief Establece el nombre ASCII del robot mostrado en la opción principal. */
+void menu_ui_set_robot_name(const char *name);
+
+/** @brief Muestra la ficha de desarrollador/créditos en una pantalla LVGL ASCII. */
+void menu_ui_show_info(void);
+
 /**
  * @brief Resalta y centra el ícono correspondiente al índice indicado.
  * @param index Índice de la opción (`0` a `MENU_ITEM_COUNT - 1`).

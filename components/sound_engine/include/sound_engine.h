@@ -35,6 +35,9 @@ void sound_engine_init(void);
  */
 void sound_engine_play(const sound_note_t *notes, size_t count);
 
+/** @brief Reproduce una copia y opcionalmente notifica al coordinador de banda al terminar. */
+void sound_engine_play_managed(const sound_note_t *notes, size_t count, bool notify_network);
+
 /**
  * @brief Detiene inmediatamente cualquier reproducción en curso y silencia el buzzer.
  */

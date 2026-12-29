@@ -17,7 +17,8 @@ typedef enum
     APP_STATE_MENU,        /**< Menú carrusel de opciones */
     APP_STATE_MUSIC,       /**< Reproductor individual de música del Carnaval */
     APP_STATE_PORTAL,      /**< Portal Web / Punto de Acceso Wi-Fi para ajustes avanzados */
-    APP_STATE_SETTINGS     /**< Pantalla de configuración rápida (interruptores ON/OFF) */
+    APP_STATE_SETTINGS,    /**< Pantalla de configuración rápida (interruptores ON/OFF) */
+    APP_STATE_INFO         /**< Créditos e información del dispositivo */
 } app_state_t;
 
 /** @brief Inicializa la FSM, crea todas las pantallas LVGL y muestra el splash inicial. */
